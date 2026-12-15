@@ -5,8 +5,8 @@ A small, fast Markdown viewer for Windows and Linux, written in Rust.
 ![RustMD showing a folder of Markdown files](docs/screenshot.png)
 
 RustMD opens in about a fifth of a second and is a single file with nothing else to install:
-a 13 MB exe on Windows, where it uses around 60 MB of memory, or an 18.5 MB program on Linux,
-where it uses around 115 MB (most of that is the graphics driver, shared with other apps).
+a 13 MB exe on Windows, where it uses around 60 MB of memory, or a 19.5 MB program on Linux,
+where it uses around 105 MB (most of that is the graphics driver, shared with other apps).
 It only shows Markdown; editing is up to your editor, and RustMD updates as you save.
 
 ## Features
@@ -115,9 +115,11 @@ has everything it uses at run time:
 - A file manager that supports the `org.freedesktop.FileManager1` D-Bus interface (Nautilus,
   Dolphin, Nemo, Thunar and Omarchy's Folio do) to show linked files with them selected. Without
   one, RustMD opens the file's folder with `xdg-open`.
-- Fontconfig and the system fonts, for symbols and scripts egui's built-in fonts don't cover.
+- Fontconfig and the system fonts, for scripts egui's built-in fonts don't cover. The toolbar's
+  symbols are built in.
 
-Live reload watches every folder below the open one. Linux limits how many folders one user
+Live reload watches the open folder and the folders in its file list, skipping hidden folders
+and ones like `target` and `node_modules`, as the file list does. Linux limits how many folders one user
 can watch (`fs.inotify.max_user_watches`). In a very large folder tree RustMD may show "Live
 reload isn't available for …" in the toolbar; F5 still reloads the page and the file list.
 

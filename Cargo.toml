@@ -46,6 +46,14 @@ latex-rust = { version = "3.0.3", default-features = false, features = ["std"] }
 # ...which resvg (already used by egui_extras for SVG images) turns into pixels.
 resvg = { version = "0.50", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Linux needs its windowing back ends named (they're among eframe's default features, which are
+# off above): Wayland for Hyprland, GNOME, KDE and the like, and X11 for X sessions and XWayland.
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+# Open dialogs through the desktop's file chooser portal (xdg-desktop-portal), so no GTK is
+# linked in; `wayland` lets the dialog attach to RustMD's window.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+
 [target.'cfg(windows)'.dependencies]
 # Already used by eframe; RustMD uses it for `--register` (registry, Explorer, message box)
 # and to fit the first window inside the screen's work area.

@@ -32,6 +32,10 @@ const MAX_CODE_BYTES: usize = 256 * 1024;
 const UNLOAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The code block hook type egui_commonmark takes.
+/// A code block's find-in-page matches (byte ranges, and whether each is the current one), and
+/// the current match's range when the view should scroll to it.
+type SearchHits = (Vec<(Range<usize>, bool)>, Option<Range<usize>>);
+
 pub type CodeBlockFn = Box<egui_commonmark_backend::RenderCodeBlockFn>;
 
 pub struct Highlighter {
@@ -124,7 +128,7 @@ impl Highlighter {
 
     /// The matches inside the code block with this text (local byte ranges, and whether each
     /// is the current match), and the current match's range if the view should go to it.
-    fn search_hits(&self, code: &str) -> (Vec<(Range<usize>, bool)>, Option<Range<usize>>) {
+    fn search_hits(&self, code: &str) -> SearchHits {
         let mut search = self.search.lock().unwrap();
         if search.ranges.is_empty() {
             return (Vec::new(), None);

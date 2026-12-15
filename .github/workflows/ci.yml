@@ -79,6 +79,23 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "RustMD exited with $($p.ExitCode)" }
           'RustMD started, drew a frame and exited cleanly'
 
+      # TEMPORARY diagnostic: the same one-frame start, built from unchanged `main`, to tell
+      # whether a failure comes from this branch or from the runner's software OpenGL.
+      - name: "Diagnostic: start main's RustMD the same way"
+        if: always()
+        run: |
+          git fetch origin main --depth 1
+          git worktree add ..\main-copy FETCH_HEAD
+          cd ..\main-copy
+          cargo build
+          Copy-Item ..\RustMD\mesa\opengl32.dll, ..\RustMD\mesa\libgallium_wgl.dll target\debug\
+          $env:RUSTMD_EXIT_AFTER_FIRST_FRAME = '1'
+          & target\debug\rustmd.exe ..\RustMD\samples\sample.md 2>&1 | Out-Host
+          "main, with Mesa: exit code $LASTEXITCODE"
+          Remove-Item target\debug\opengl32.dll, target\debug\libgallium_wgl.dll
+          & target\debug\rustmd.exe ..\RustMD\samples\sample.md 2>&1 | Out-Host
+          "main, Windows' own OpenGL: exit code $LASTEXITCODE"
+
       - uses: actions/upload-artifact@v4
         with:
           name: rustmd-windows

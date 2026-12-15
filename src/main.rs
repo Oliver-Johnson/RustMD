@@ -869,7 +869,8 @@ fn show_in_explorer(path: &Path) {
         // which Nautilus, Dolphin, Nemo, Thunar and others provide). If nothing answers, open
         // the folder with xdg-open instead. Only ever a folder: opening the file itself could
         // run it.
-        let path = path.to_path_buf();
+        // file:// URIs and the fallback both need an absolute path.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         std::thread::spawn(move || {
             let uri = links_file_uri(&path);
             let (method, folder) = if path.is_dir() {

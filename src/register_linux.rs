@@ -122,8 +122,9 @@ fn exec_arg(exe: &Path) -> String {
         quoted.push(c);
     }
     quoted.push('"');
-    // Desktop entry values are themselves escaped, so each backslash is written twice.
-    quoted.replace('\\', r"\\")
+    // Desktop entry values are themselves escaped: each backslash is written twice, and
+    // line breaks and tabs (legal in a folder name) as \n, \r and \t, so they can't end the line.
+    quoted.replace('\\', r"\\").replace('\n', r"\n").replace('\r', r"\r").replace('\t', r"\t")
 }
 
 /// Updates the desktop's caches so the menu and icon change without logging out. Both tools
@@ -147,5 +148,7 @@ mod tests {
         assert_eq!(exec_arg(Path::new("/opt/100%/rustmd")), "\"/opt/100%%/rustmd\"");
         // `$` must be escaped inside quotes, and that backslash escaped again for the file.
         assert_eq!(exec_arg(Path::new("/opt/a$b/rustmd")), r#""/opt/a\\$b/rustmd""#);
+        // A line break must not end the Exec line (it could add keys of its own).
+        assert_eq!(exec_arg(Path::new("/opt/a\nName=x/rustmd")), r#""/opt/a\nName=x/rustmd""#);
     }
 }

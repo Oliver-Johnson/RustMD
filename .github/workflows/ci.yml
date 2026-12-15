@@ -33,13 +33,13 @@ jobs:
 
       - name: Build with build.ps1
         run: .\build.ps1
-      - name: Check the icon was embedded
+      # build.rs embeds the icon and the version details from one resource file, so the version
+      # details being there shows windres ran and the icon went in with them.
+      - name: Check the icon and version details were embedded
         run: |
-          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path dist\rustmd.exe))
-          if (-not $icon) { throw 'No icon in rustmd.exe' }
           $info = (Get-Item dist\rustmd.exe).VersionInfo
-          if ($info.ProductName -ne 'RustMD') { throw "Unexpected version info: $($info.ProductName)" }
-          "Icon and version info present ($($info.FileVersion))"
+          if ($info.ProductName -ne 'RustMD') { throw "No RustMD resources in rustmd.exe (windres didn't run?)" }
+          "Resources embedded (version $($info.FileVersion))"
 
       # Runners have no GPU, so OpenGL comes from Mesa's software renderer, placed next to the exe.
       - name: Start RustMD (one frame, OpenGL via Mesa)
@@ -60,6 +60,8 @@ jobs:
       # Debug builds print the result instead of showing a message box.
       - name: Register and unregister "Open with"
         run: |
+          cargo build
+          if ($LASTEXITCODE -ne 0) { throw 'debug build failed' }
           $exe = (Resolve-Path target\debug\rustmd.exe).Path
           & $exe --register
           if ($LASTEXITCODE -ne 0) { throw '--register failed' }

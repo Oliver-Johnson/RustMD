@@ -71,6 +71,19 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "RustMD exited with $($p.ExitCode)" }
           'RustMD started, drew a frame and exited cleanly'
 
+      # Information only: memory while a page with code or an image is open, and after the code
+      # colourer has had time to unload (3 s idle), to see what Windows gives back.
+      - name: Memory use (wgpu build, information only)
+        continue-on-error: true
+        run: |
+          foreach ($doc in 'samples\code.md', 'README.md', 'samples\maths.md') {
+            $p = Start-Process dist\rustmd-wgpu.exe -ArgumentList $doc -PassThru
+            Start-Sleep 2; $p.Refresh(); $early = [math]::Round($p.PrivateMemorySize64 / 1MB, 1)
+            Start-Sleep 8; $p.Refresh(); $late = [math]::Round($p.PrivateMemorySize64 / 1MB, 1)
+            $p.Kill()
+            "{0,-18} private {1,6} MB at 2 s, {2,6} MB at 10 s" -f $doc, $early, $late
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: rustmd-windows

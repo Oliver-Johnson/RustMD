@@ -1,0 +1,115 @@
+# Builds and tests RustMD on Windows and Linux on every push and pull request.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same toolchain the README asks for: GNU Rust, with MinGW-w64's assembler and windres.
+      - name: Install the GNU Rust toolchain
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy
+          rustup default stable-x86_64-pc-windows-gnu
+      - name: Put MinGW-w64 on PATH
+        run: |
+          if (-not (Test-Path C:\mingw64\bin\as.exe)) { throw 'No MinGW-w64 at C:\mingw64 on this runner' }
+          "C:\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build with build.ps1
+        run: .\build.ps1
+      - name: Check the icon was embedded
+        run: |
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path dist\rustmd.exe))
+          if (-not $icon) { throw 'No icon in rustmd.exe' }
+          $info = (Get-Item dist\rustmd.exe).VersionInfo
+          if ($info.ProductName -ne 'RustMD') { throw "Unexpected version info: $($info.ProductName)" }
+          "Icon and version info present ($($info.FileVersion))"
+
+      # Runners have no GPU, so OpenGL comes from Mesa's software renderer, placed next to the exe.
+      - name: Start RustMD (one frame, OpenGL via Mesa)
+        run: |
+          $mesa = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z'
+          Invoke-WebRequest $mesa -OutFile mesa.7z
+          7z e mesa.7z -omesa 'x64\*.dll' -y | Out-Null
+          foreach ($dll in 'opengl32.dll', 'libgallium_wgl.dll', 'libglapi.dll') {
+            if (Test-Path "mesa\$dll") { Copy-Item "mesa\$dll" dist\ }
+          }
+          if (-not (Test-Path dist\opengl32.dll)) { throw "Mesa's opengl32.dll wasn't in the download" }
+          $env:RUSTMD_EXIT_AFTER_FIRST_FRAME = '1'
+          $p = Start-Process dist\rustmd.exe -ArgumentList 'samples\sample.md' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'RustMD did not draw a frame within 60 s' }
+          if ($p.ExitCode -ne 0) { throw "RustMD exited with $($p.ExitCode)" }
+          'RustMD started, drew a frame and exited cleanly'
+
+      # Debug builds print the result instead of showing a message box.
+      - name: Register and unregister "Open with"
+        run: |
+          $exe = (Resolve-Path target\debug\rustmd.exe).Path
+          & $exe --register
+          if ($LASTEXITCODE -ne 0) { throw '--register failed' }
+          $command = (Get-ItemProperty 'HKCU:\Software\Classes\RustMD.Markdown\shell\open\command').'(default)'
+          if ($command -ne "`"$exe`" `"%1`"") { throw "Unexpected open command: $command" }
+          Get-ItemProperty 'HKCU:\Software\Classes\.md\OpenWithProgids' -Name 'RustMD.Markdown' | Out-Null
+          & $exe --unregister
+          if ($LASTEXITCODE -ne 0) { throw '--unregister failed' }
+          if (Test-Path 'HKCU:\Software\Classes\RustMD.Markdown') { throw 'RustMD.Markdown still registered' }
+          'Register and unregister both work'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustmd-windows
+          path: dist/rustmd.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and test packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libfontconfig-dev xvfb mesa-utils libgl1-mesa-dri desktop-file-utils
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build with build.sh
+        run: ./build.sh
+      - name: Start RustMD (one frame, X11 via Xvfb and Mesa)
+        run: RUSTMD_EXIT_AFTER_FIRST_FRAME=1 timeout 60 xvfb-run -a dist/rustmd samples/sample.md
+      - name: Install, register and uninstall
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          ./install.sh
+          desktop-file-validate "$HOME/.local/share/applications/rustmd.desktop"
+          grep -qx "Exec=$HOME/.local/bin/rustmd %f" "$HOME/.local/share/applications/rustmd.desktop"
+          test -f "$HOME/.local/share/icons/hicolor/64x64/apps/rustmd.png"
+          ./install.sh --uninstall
+          test ! -e "$HOME/.local/bin/rustmd"
+          test ! -e "$HOME/.local/share/applications/rustmd.desktop"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustmd-linux
+          path: dist/rustmd

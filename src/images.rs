@@ -57,6 +57,9 @@ impl TextureLoader for RasterLoader {
         if !is_supported(uri) {
             return Err(LoadError::NotSupported);
         }
+        // egui asks for GIFs and WebPs by frame ("a.gif#0"). Like egui's own loader, RustMD shows
+        // their first frame, and the file is the part before the '#'.
+        let uri = egui::decode_animated_image_uri(uri).map_or(uri, |(file, _)| file);
         let key = (uri.to_owned(), options);
         let mut entries = self.entries.lock().unwrap();
         match entries.get(&key) {
@@ -82,11 +85,21 @@ impl TextureLoader for RasterLoader {
         entries.insert(key.clone(), Entry::Loading(ticket));
         let (entries, ctx) = (Arc::clone(&self.entries), ctx.clone());
         std::thread::spawn(move || {
-            let entry = match decode(&bytes) {
-                Ok((image, size)) => Entry::Ready { texture: ctx.load_texture(&key.0, image, key.1), size },
-                Err(error) => Entry::Failed(error),
+            let still_wanted = || matches!(entries.lock().unwrap().get(&key), Some(Entry::Loading(t)) if *t == ticket);
+            let decoded = {
+                // A page full of photos decodes them two at a time, not all at once.
+                let _slot = DecodeSlot::take();
+                if still_wanted() { Some(decode(&bytes)) } else { None }
             };
             drop(bytes);
+            let entry = match decoded {
+                None => Entry::Failed(String::new()), // forgotten before its turn; never stored
+                Some(Ok((image, size))) if still_wanted() => {
+                    Entry::Ready { texture: ctx.load_texture(&key.0, image, key.1), size }
+                }
+                Some(Ok(_)) => Entry::Failed(String::new()), // forgotten while decoding
+                Some(Err(error)) => Entry::Failed(error),
+            };
             // Decoding a photo briefly needs several times its final size.
             crate::memory::return_freed();
             // Keep it only if this is still the load the entry is waiting for. If the image was
@@ -122,10 +135,44 @@ impl TextureLoader for RasterLoader {
     }
 }
 
-/// Decodes an image, shrunk to fit MAX_WIDTH x MAX_HEIGHT. Also returns the original size,
-/// which is what the page lays out with, so a shrunk image takes the same space as before.
+/// How many images may be decoded at once. Decoding needs several times an image's final size.
+const DECODE_SLOTS: usize = 2;
+static DECODING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+/// One of the DECODE_SLOTS, held while decoding and given back when dropped.
+struct DecodeSlot;
+
+impl DecodeSlot {
+    fn take() -> Self {
+        let (count, freed) = &DECODING;
+        let mut count = freed.wait_while(count.lock().unwrap(), |n| *n >= DECODE_SLOTS).unwrap();
+        *count += 1;
+        Self
+    }
+}
+
+impl Drop for DecodeSlot {
+    fn drop(&mut self) {
+        let (count, freed) = &DECODING;
+        *count.lock().unwrap() -= 1;
+        freed.notify_one();
+    }
+}
+
+/// Decodes an image the right way up (photos often say how they were rotated in their EXIF
+/// data, as egui's own loader respects), shrunk to fit MAX_WIDTH x MAX_HEIGHT. Also returns
+/// the original size, which is what the page lays out with, so a shrunk image takes the same
+/// space as before.
 fn decode(bytes: &[u8]) -> Result<(ColorImage, egui::Vec2), String> {
-    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    use image::ImageDecoder as _;
+    let read = || -> image::ImageResult<image::DynamicImage> {
+        let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+        let orientation = decoder.orientation()?;
+        let mut image = image::DynamicImage::from_decoder(decoder)?;
+        image.apply_orientation(orientation);
+        Ok(image)
+    };
+    let image = read().map_err(|e| e.to_string())?;
     let (width, height) = (image.width(), image.height());
     let scale = (MAX_WIDTH as f32 / width as f32).min(MAX_HEIGHT as f32 / height as f32).min(1.0);
     let image = if scale < 1.0 {
@@ -155,6 +202,15 @@ mod tests {
         assert!(is_supported("file:///notes/photo.jpeg?raw=1"));
         assert!(!is_supported("file:///notes/diagram.svg"));
         assert!(!is_supported("file:///notes/README"));
+    }
+
+    #[test]
+    fn decodes_gifs() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(30, 20).write_to(&mut out, image::ImageFormat::Gif).unwrap();
+        let (image, size) = decode(out.get_ref()).unwrap();
+        assert_eq!(image.resolution(), [30, 20]);
+        assert_eq!(size, egui::vec2(30.0, 20.0));
     }
 
     #[test]

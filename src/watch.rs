@@ -733,12 +733,12 @@ mod tests {
             let missing = temp.path().join("does-not-exist");
 
             let mut watcher = Watcher::new(egui::Context::default());
-            let (started, _) = watcher.set(Some(&missing), None);
+            // The background walk may fail fast enough for the very first call to report it.
+            let (started, mut reported) = watcher.set(Some(&missing), None);
             assert!(started);
 
             let deadline = Instant::now() + Duration::from_secs(3);
-            let mut reported = None;
-            while Instant::now() < deadline {
+            while reported.is_none() && Instant::now() < deadline {
                 let (again, err) = watcher.set(Some(&missing), None);
                 assert!(!again);
                 if err.is_some() {

@@ -24,8 +24,8 @@ const MAX_HEIGHT: u32 = 8192;
 const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 
 enum Entry {
-    /// Waiting for the bytes, or being decoded.
-    Loading,
+    /// Waiting for the bytes, or being decoded by the load with this ticket.
+    Loading(u64),
     Ready { texture: TextureHandle, size: egui::Vec2 },
     Failed(String),
 }
@@ -33,6 +33,7 @@ enum Entry {
 #[derive(Default)]
 pub struct RasterLoader {
     entries: Arc<Mutex<HashMap<(String, TextureOptions), Entry>>>,
+    next_ticket: std::sync::atomic::AtomicU64,
 }
 
 impl RasterLoader {
@@ -63,7 +64,7 @@ impl TextureLoader for RasterLoader {
                 return Ok(TexturePoll::Ready { texture: SizedTexture::new(texture.id(), *size) });
             }
             Some(Entry::Failed(error)) => return Err(LoadError::Loading(error.clone())),
-            Some(Entry::Loading) => return Ok(TexturePoll::Pending { size: None }),
+            Some(Entry::Loading(_)) => return Ok(TexturePoll::Pending { size: None }),
             None => {}
         }
 
@@ -77,7 +78,8 @@ impl TextureLoader for RasterLoader {
             loader.forget(uri);
         }
 
-        entries.insert(key.clone(), Entry::Loading);
+        let ticket = self.next_ticket.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        entries.insert(key.clone(), Entry::Loading(ticket));
         let (entries, ctx) = (Arc::clone(&self.entries), ctx.clone());
         std::thread::spawn(move || {
             let entry = match decode(&bytes) {
@@ -87,8 +89,12 @@ impl TextureLoader for RasterLoader {
             drop(bytes);
             // Decoding a photo briefly needs several times its final size.
             crate::memory::return_freed();
-            // Forgotten while decoding (the document changed): don't keep it.
-            if let Some(slot) = entries.lock().unwrap().get_mut(&key) {
+            // Keep it only if this is still the load the entry is waiting for. If the image was
+            // forgotten meanwhile (another document, or the file changed and is loading again),
+            // this result is out of date.
+            if let Some(slot) = entries.lock().unwrap().get_mut(&key)
+                && matches!(slot, Entry::Loading(t) if *t == ticket)
+            {
                 *slot = entry;
             }
             ctx.request_repaint();

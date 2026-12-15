@@ -41,22 +41,6 @@ jobs:
           if ($info.ProductName -ne 'RustMD') { throw "No RustMD resources in rustmd.exe (windres didn't run?)" }
           "Resources embedded (version $($info.FileVersion))"
 
-      # Runners have no GPU, so OpenGL comes from Mesa's software renderer, placed next to the exe.
-      - name: Start RustMD (one frame, OpenGL via Mesa)
-        run: |
-          $mesa = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z'
-          Invoke-WebRequest $mesa -OutFile mesa.7z
-          7z e mesa.7z -omesa 'x64\*.dll' -y | Out-Null
-          foreach ($dll in 'opengl32.dll', 'libgallium_wgl.dll', 'libglapi.dll') {
-            if (Test-Path "mesa\$dll") { Copy-Item "mesa\$dll" dist\ }
-          }
-          if (-not (Test-Path dist\opengl32.dll)) { throw "Mesa's opengl32.dll wasn't in the download" }
-          $env:RUSTMD_EXIT_AFTER_FIRST_FRAME = '1'
-          $p = Start-Process dist\rustmd.exe -ArgumentList 'samples\sample.md' -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'RustMD did not draw a frame within 60 s' }
-          if ($p.ExitCode -ne 0) { throw "RustMD exited with $($p.ExitCode)" }
-          'RustMD started, drew a frame and exited cleanly'
-
       # Debug builds print the result instead of showing a message box.
       - name: Register and unregister "Open with"
         run: |
@@ -72,6 +56,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '--unregister failed' }
           if (Test-Path 'HKCU:\Software\Classes\RustMD.Markdown') { throw 'RustMD.Markdown still registered' }
           'Register and unregister both work'
+
+      # Runners have no GPU, so OpenGL comes from Mesa's software renderer, placed next to the exe.
+      - name: Start RustMD (one frame, OpenGL via Mesa)
+        run: |
+          $mesa = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z'
+          Invoke-WebRequest $mesa -OutFile mesa.7z
+          7z e mesa.7z -omesa 'x64\*.dll' -y | Out-Null
+          foreach ($dll in 'opengl32.dll', 'libgallium_wgl.dll', 'libglapi.dll') {
+            if (Test-Path "mesa\$dll") { Copy-Item "mesa\$dll" dist\ }
+          }
+          if (-not (Test-Path dist\opengl32.dll)) { throw "Mesa's opengl32.dll wasn't in the download" }
+          "Mesa DLLs: $((Get-ChildItem dist\*.dll).Name -join ', ')"
+          $env:RUSTMD_EXIT_AFTER_FIRST_FRAME = '1'
+          # The debug build is a console app, so it shows why if it can't start.
+          Copy-Item dist\*.dll target\debug\
+          $env:RUST_BACKTRACE = '1'
+          & target\debug\rustmd.exe samples\sample.md 2>&1 | Out-Host
+          "Debug build exit code: $LASTEXITCODE"
+          $p = Start-Process dist\rustmd.exe -ArgumentList 'samples\sample.md' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'RustMD did not draw a frame within 60 s' }
+          if ($p.ExitCode -ne 0) { throw "RustMD exited with $($p.ExitCode)" }
+          'RustMD started, drew a frame and exited cleanly'
 
       - uses: actions/upload-artifact@v4
         with:

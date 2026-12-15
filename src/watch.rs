@@ -196,9 +196,8 @@ mod linux {
     use super::{Pending, handle_event};
     use crate::folder::is_skipped_dir;
 
-    /// Matches `folder.rs`, so the watcher never chases deeper or wider than the sidebar shows.
-    const MAX_DEPTH: usize = 16;
-    const MAX_DIRS: usize = 20_000;
+    // The sidebar's own limits, so the watcher never goes deeper or wider than it shows.
+    use crate::folder::{MAX_DEPTH, MAX_DIRS};
 
     enum TreeMsg {
         Add(PathBuf),

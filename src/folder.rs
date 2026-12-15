@@ -11,8 +11,8 @@ use crate::links::is_markdown;
 /// Scanning stops after this many Markdown files or folders, so opening a huge folder (a whole
 /// drive, say) can't use lots of memory or keep the disk busy for minutes.
 const MAX_FILES: usize = 5_000;
-const MAX_DIRS: usize = 20_000;
-const MAX_DEPTH: usize = 16;
+pub const MAX_DIRS: usize = 20_000;
+pub const MAX_DEPTH: usize = 16;
 /// Folders that can be huge and never hold documents worth browsing.
 const SKIP_DIRS: &[&str] = &[
     "node_modules",

@@ -287,7 +287,7 @@ fn worker(jobs: &mpsc::Receiver<Job>, owner: &Weak<Highlighter>) {
                     // Nothing left to colour. The compiled patterns of a big language
                     // (TypeScript's are ~40 MB) would otherwise sit in memory for good.
                     sets = None;
-                    return_freed_memory();
+                    crate::memory::return_freed();
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -310,17 +310,6 @@ fn worker(jobs: &mpsc::Receiver<Job>, owner: &Weak<Highlighter>) {
             }
         }
         owner.ctx.request_repaint();
-    }
-}
-
-/// Hands memory that has been freed back to the system. glibc keeps freed memory for reuse by
-/// the thread that freed it, and this thread lives as long as RustMD, so without this the
-/// dropped language definitions (~50 MB for TypeScript) would stay in RustMD's memory use.
-fn return_freed_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: malloc_trim only releases free memory; it takes no pointers.
-    unsafe {
-        libc::malloc_trim(0);
     }
 }
 

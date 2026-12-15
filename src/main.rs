@@ -3,8 +3,10 @@
 
 mod folder;
 mod highlight;
+mod images;
 mod links;
 mod math;
+mod memory;
 #[cfg(windows)]
 mod register;
 #[cfg(target_os = "linux")]
@@ -170,6 +172,8 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, exit_after_first_frame: bool) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        // Tried first, for PNG, JPEG, GIF and WebP: keeps only the GPU's copy of each image.
+        images::RasterLoader::install(&cc.egui_ctx);
         #[cfg(windows)]
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);

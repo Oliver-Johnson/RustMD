@@ -1,0 +1,893 @@
+// Release builds are a GUI app with no console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod folder;
+mod highlight;
+mod links;
+mod math;
+#[cfg(windows)]
+mod register;
+mod watch;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui;
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+
+use folder::{Folder, path_starts_with, same_path};
+use links::LinkTarget;
+
+/// The text column never gets wider than this (in points): long lines are hard to read.
+const MAX_READING_WIDTH: f32 = 860.0;
+/// How long a message in the toolbar stays up, in seconds.
+const STATUS_SECONDS: f64 = 5.0;
+/// How many times to retry reading a changed file that's missing or locked (an editor may be
+/// part-way through saving it) before saying so. Retries are about 0.12 s apart.
+const RELOAD_RETRIES: u8 = 8;
+
+fn main() -> eframe::Result {
+    let first_arg = std::env::args_os().nth(1);
+    // `rustmd --register` / `--unregister`: add to or remove from the "Open with" menu.
+    #[cfg(windows)]
+    if first_arg.as_deref().is_some_and(register::run) {
+        return Ok(());
+    }
+    let initial = first_arg.map(PathBuf::from);
+    // For benchmarking startup: draw one frame, then quit (without saving anything).
+    let exit_after_first_frame = std::env::var_os("RUSTMD_EXIT_AFTER_FIRST_FRAME").is_some();
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("RustMD")
+        .with_inner_size([900.0, 640.0])
+        .with_min_inner_size([360.0, 240.0])
+        .with_drag_and_drop(true);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    // The first time, size and centre the window inside the work area (the screen minus the
+    // taskbar). After that eframe puts it back where it was.
+    let mut centered = true;
+    #[cfg(windows)]
+    if let Some((position, size)) = first_window_rect() {
+        viewport = viewport.with_position(position).with_inner_size(size);
+        centered = false;
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        centered,
+        persist_window: !exit_after_first_frame,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "RustMD",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, initial, exit_after_first_frame)))),
+    )
+}
+
+struct Doc {
+    path: PathBuf,
+    text: String,
+    /// `file:///` URI of the file's folder, so relative image paths resolve against it.
+    image_base: String,
+    id: egui::Id,
+    /// RustMD's own renderer for each code block language in the document.
+    code_fns: Vec<(String, highlight::CodeBlockFn)>,
+}
+
+enum View {
+    Welcome,
+    Doc(Doc),
+    /// `path` is kept so Back and Forward still work from here.
+    Error { path: Option<PathBuf>, message: String },
+}
+
+/// A page in the Back/Forward history, with where it was scrolled to.
+struct Visit {
+    path: PathBuf,
+    scroll: f32,
+}
+
+enum Action {
+    Back,
+    Forward,
+    ToggleSidebar,
+    FocusFilter,
+    Reload,
+    Open(PathBuf),
+    ChooseFile,
+    ChooseFolder,
+}
+
+/// What RustMD remembers between runs, besides what eframe and egui keep themselves (window
+/// position and size, theme, zoom, sidebar width).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Saved {
+    last_file: Option<PathBuf>,
+    last_folder: Option<PathBuf>,
+    show_sidebar: bool,
+}
+
+struct App {
+    view: View,
+    cache: CommonMarkCache,
+    folder: Option<Folder>,
+    show_sidebar: bool,
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
+    /// The open document's scroll position as of the last frame.
+    scroll_y: f32,
+    /// A scroll position to restore on the next frame (after Back or Forward).
+    pending_scroll: Option<f32>,
+    status: Option<(String, f64)>,
+    highlighter: Arc<highlight::Highlighter>,
+    math: Arc<math::MathRenderer>,
+    math_fn: math::MathFn,
+    watcher: watch::Watcher,
+    reload_retries: u8,
+    /// The zoom as of the last frame, to notice changes and show the new level.
+    last_zoom: f32,
+    exit_after_first_frame: bool,
+    frames: u32,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, exit_after_first_frame: bool) -> Self {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        setup_fonts(&cc.egui_ctx);
+        setup_style(&cc.egui_ctx);
+
+        let math = math::MathRenderer::new(cc.egui_ctx.clone());
+        let mut app = Self {
+            math_fn: math.math_fn(),
+            math,
+            view: View::Welcome,
+            cache: CommonMarkCache::default(),
+            folder: None,
+            show_sidebar: false,
+            back: Vec::new(),
+            forward: Vec::new(),
+            scroll_y: 0.0,
+            pending_scroll: None,
+            status: None,
+            highlighter: highlight::Highlighter::new(cc.egui_ctx.clone()),
+            watcher: watch::Watcher::new(cc.egui_ctx.clone()),
+            reload_retries: 0,
+            last_zoom: cc.egui_ctx.zoom_factor(),
+            exit_after_first_frame,
+            frames: 0,
+        };
+        match initial {
+            Some(path) => app.open_from_outside(&cc.egui_ctx, &path),
+            // Started without a file (from the Start menu, say): carry on where it left off.
+            None => {
+                let saved = cc.storage.and_then(|s| eframe::get_value::<Saved>(s, eframe::APP_KEY));
+                app.restore(&cc.egui_ctx, saved.unwrap_or_default());
+            }
+        }
+        app
+    }
+
+    fn restore(&mut self, ctx: &egui::Context, saved: Saved) {
+        let file = saved.last_file.filter(|f| f.is_file());
+        match saved.last_folder.filter(|d| d.is_dir()) {
+            Some(dir) => {
+                self.folder = Some(Folder::new(dir.clone()));
+                self.show_sidebar = saved.show_sidebar;
+                match file.filter(|f| path_starts_with(f, &dir)).or_else(|| find_readme(&dir)) {
+                    Some(file) => self.navigate(ctx, file, None),
+                    None => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} - RustMD", display_name(&dir))));
+                    }
+                }
+            }
+            None => {
+                if let Some(file) = file {
+                    self.open_from_outside(ctx, &file);
+                    self.show_sidebar = saved.show_sidebar;
+                }
+            }
+        }
+    }
+
+    fn current_path(&self) -> Option<&Path> {
+        match &self.view {
+            View::Doc(doc) => Some(&doc.path),
+            View::Error { path, .. } => path.as_deref(),
+            View::Welcome => None,
+        }
+    }
+
+    /// Opens a file or folder from the command line or a drag and drop.
+    fn open_from_outside(&mut self, ctx: &egui::Context, path: &Path) {
+        let path = links::normalize(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+        if path.is_dir() {
+            self.folder = Some(Folder::new(path.clone()));
+            self.show_sidebar = true;
+            match find_readme(&path) {
+                Some(readme) => self.navigate(ctx, readme, None),
+                None => {
+                    self.remember_current();
+                    self.view = View::Welcome;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} - RustMD", display_name(&path))));
+                }
+            }
+        } else {
+            if !self.folder.as_ref().is_some_and(|f| f.contains(&path)) {
+                self.folder = path.parent().map(|dir| Folder::new(dir.to_path_buf()));
+            }
+            self.navigate(ctx, path, None);
+        }
+    }
+
+    /// Opens a document as a new step in the history, like following a link in a browser.
+    fn navigate(&mut self, ctx: &egui::Context, path: PathBuf, fragment: Option<String>) {
+        self.remember_current();
+        self.load(ctx, path, 0.0, fragment);
+    }
+
+    fn remember_current(&mut self) {
+        if let Some(path) = self.current_path() {
+            let visit = Visit { path: path.to_path_buf(), scroll: self.scroll_y };
+            self.back.push(visit);
+            self.forward.clear();
+        }
+    }
+
+    fn go_back(&mut self, ctx: &egui::Context) {
+        if let Some(visit) = self.back.pop() {
+            if let Some(path) = self.current_path() {
+                self.forward.push(Visit { path: path.to_path_buf(), scroll: self.scroll_y });
+            }
+            self.load(ctx, visit.path, visit.scroll, None);
+        }
+    }
+
+    fn go_forward(&mut self, ctx: &egui::Context) {
+        if let Some(visit) = self.forward.pop() {
+            if let Some(path) = self.current_path() {
+                self.back.push(Visit { path: path.to_path_buf(), scroll: self.scroll_y });
+            }
+            self.load(ctx, visit.path, visit.scroll, None);
+        }
+    }
+
+    /// Reads a document and shows it, scrolled to `scroll` or to the heading `fragment`.
+    fn load(&mut self, ctx: &egui::Context, path: PathBuf, scroll: f32, fragment: Option<String>) {
+        // Drop what the previous document had cached, so browsing many files doesn't add up.
+        if let View::Doc(old) = &self.view {
+            self.cache.clear_viewer(&old.id);
+        }
+        ctx.forget_all_images();
+        self.highlighter.clear();
+        self.math.clear();
+
+        self.view = match read_markdown(&path) {
+            Ok(text) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} - RustMD", display_name(&path))));
+                let id = egui::Id::unique(("doc", &path));
+                self.pending_scroll = Some(scroll);
+                if let Some(fragment) = fragment {
+                    self.cache.scroll_to_heading(&id, Some(fragment));
+                }
+                View::Doc(Doc {
+                    code_fns: code_hooks(&self.highlighter, &self.math, &text),
+                    text,
+                    image_base: links::file_uri_for_dir(path.parent().unwrap_or(Path::new("."))),
+                    id,
+                    path,
+                })
+            }
+            Err(e) => {
+                let message = format!("Couldn't open {}: {e}", path.display());
+                View::Error { path: Some(path), message }
+            }
+        };
+        self.scroll_y = scroll;
+        self.reload_retries = 0;
+        if let Some(folder) = &mut self.folder {
+            folder.reveal = true;
+        }
+    }
+
+    /// Watches the folder in the sidebar while it's showing, and the open file's folder.
+    fn sync_watches(&mut self, ctx: &egui::Context) {
+        let tree = self.folder.as_ref().filter(|_| self.show_sidebar).map(|f| f.root.clone());
+        let doc_dir = self
+            .current_path()
+            .and_then(Path::parent)
+            .filter(|dir| !tree.as_ref().is_some_and(|t| path_starts_with(dir, t)))
+            .map(Path::to_path_buf);
+        let (tree_started, error) = self.watcher.set(tree.as_deref(), doc_dir.as_deref());
+        // Files may have come and gone while the sidebar was hidden.
+        if tree_started && let Some(folder) = self.folder.as_mut().filter(|f| f.has_scan()) {
+            folder.rescan(ctx);
+        }
+        if let Some(error) = error {
+            self.set_status(ctx, error);
+        }
+    }
+
+    /// Acts on files that changed on disk.
+    fn apply_changes(&mut self, ctx: &egui::Context, changes: watch::Changes) {
+        let everything = changes.everything;
+        let touches = |test: &dyn Fn(&watch::Change) -> bool| everything || changes.paths.iter().any(test);
+
+        if touches(&|c| watch::is_image(&c.path)) {
+            ctx.forget_all_images(); // they reload from disk on the next frame
+        }
+        if let Some(current) = self.current_path()
+            && touches(&|c| same_path(&c.path, current))
+        {
+            self.refresh_doc(ctx);
+        }
+        if touches(&|c| c.added_or_removed && !watch::is_image(&c.path))
+            && let Some(folder) = self.folder.as_mut().filter(|f| f.has_scan())
+        {
+            folder.rescan(ctx);
+        }
+    }
+
+    /// Re-reads the open document after it changed on disk, keeping the scroll position.
+    fn refresh_doc(&mut self, ctx: &egui::Context) {
+        let path = match &mut self.view {
+            View::Doc(doc) => match read_markdown(&doc.path) {
+                Ok(text) => {
+                    self.reload_retries = 0;
+                    if text != doc.text {
+                        // Unchanged code blocks keep their colours; changed ones are redone.
+                        doc.code_fns = code_hooks(&self.highlighter, &self.math, &text);
+                        doc.text = text;
+                        self.cache.clear_viewer(&doc.id);
+                    }
+                    return;
+                }
+                Err(e) => {
+                    if self.reload_retries < RELOAD_RETRIES {
+                        // Probably mid-save: some editors delete and recreate the file, or
+                        // lock it while writing. Keep showing the old text and look again.
+                        self.reload_retries += 1;
+                        self.watcher.retry(doc.path.clone());
+                        return;
+                    }
+                    self.reload_retries = 0;
+                    let name = display_name(&doc.path);
+                    let message = if e.kind() == std::io::ErrorKind::NotFound {
+                        format!("{name} was deleted or renamed")
+                    } else {
+                        format!("Couldn't reload {name}: {e}")
+                    };
+                    self.set_status(ctx, message);
+                    return;
+                }
+            },
+            // The file couldn't be opened before; it may be there now.
+            View::Error { path: Some(path), .. } => path.clone(),
+            _ => return,
+        };
+        self.load(ctx, path, 0.0, None);
+    }
+
+    fn reload(&mut self, ctx: &egui::Context) {
+        if let Some(path) = self.current_path().map(Path::to_path_buf) {
+            self.load(ctx, path, self.scroll_y, None);
+        }
+        if let Some(folder) = &mut self.folder {
+            folder.rescan(ctx);
+        }
+    }
+
+    fn set_status(&mut self, ctx: &egui::Context, message: String) {
+        self.status = Some((message, ctx.input(|i| i.time)));
+    }
+
+    /// Handles a clicked link: Markdown files open here, web links in the browser.
+    fn follow_link(&mut self, ctx: &egui::Context, url: &str) {
+        let Some(doc_dir) = self.current_path().and_then(Path::parent).map(Path::to_path_buf) else { return };
+        let root = self.folder.as_ref().map_or_else(|| doc_dir.clone(), |f| f.root.clone());
+
+        match links::classify_link(url, &doc_dir, &root) {
+            LinkTarget::External => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            LinkTarget::Blocked => {
+                self.set_status(ctx, format!("Not opened: {url} (only web, mail and file links are followed)"))
+            }
+            LinkTarget::Local { path, fragment } => {
+                let this_doc = match &self.view {
+                    View::Doc(doc) if same_path(&doc.path, &path) => Some(doc.id),
+                    _ => None,
+                };
+                if path.is_dir() {
+                    match find_readme(&path) {
+                        Some(readme) => self.navigate(ctx, readme, None),
+                        None => show_in_explorer(&path),
+                    }
+                } else if !path.exists() {
+                    self.set_status(ctx, format!("Not found: {}", path.display()));
+                } else if !links::is_markdown(&path) {
+                    show_in_explorer(&path);
+                } else if let Some(id) = this_doc {
+                    // A link to a heading in this same document: just scroll there.
+                    if fragment.is_some() {
+                        self.cache.scroll_to_heading(&id, fragment);
+                    }
+                } else {
+                    self.navigate(ctx, path, fragment);
+                }
+            }
+        }
+    }
+
+    /// Shows Windows' Open dialog for a Markdown file or a folder, and opens what's picked.
+    fn choose(&mut self, ctx: &egui::Context, frame: &eframe::Frame, folder: bool) {
+        let start = self
+            .current_path()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| self.folder.as_ref().map(|f| f.root.clone()));
+        let mut dialog = rfd::FileDialog::new().set_parent(frame);
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        let picked = if folder {
+            dialog.set_title("Open a folder").pick_folder()
+        } else {
+            dialog
+                .set_title("Open a Markdown file")
+                .add_filter("Markdown", &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"])
+                .add_filter("All files", &["*"])
+                .pick_file()
+        };
+        if let Some(path) = picked {
+            self.open_from_outside(ctx, &path);
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: Action) {
+        match action {
+            Action::ChooseFile => self.choose(ctx, frame, false),
+            Action::ChooseFolder => self.choose(ctx, frame, true),
+            Action::Back => self.go_back(ctx),
+            Action::Forward => self.go_forward(ctx),
+            Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
+            Action::FocusFilter => {
+                self.show_sidebar = true;
+                ctx.memory_mut(|m| m.request_focus(filter_id()));
+            }
+            Action::Reload => self.reload(ctx),
+            Action::Open(path) => {
+                let already_open = self.current_path().is_some_and(|c| same_path(c, &path));
+                if !already_open {
+                    self.navigate(ctx, path, None);
+                }
+            }
+        }
+    }
+
+    fn toolbar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            ui.menu_button("🗁", |ui| {
+                if ui.add(egui::Button::new("Open a file…").shortcut_text("Ctrl+O")).clicked() {
+                    actions.push(Action::ChooseFile);
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Open a folder…").shortcut_text("Ctrl+Shift+O")).clicked() {
+                    actions.push(Action::ChooseFolder);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Open");
+
+            let sidebar = ui
+                .add_enabled(self.folder.is_some(), egui::Button::selectable(self.show_sidebar, "☰"))
+                .on_hover_text("Files (Ctrl+B)");
+            if sidebar.clicked() {
+                actions.push(Action::ToggleSidebar);
+            }
+            let back = ui.add_enabled(!self.back.is_empty(), egui::Button::new("←")).on_hover_text("Back (Alt+←)");
+            if back.clicked() {
+                actions.push(Action::Back);
+            }
+            let fwd = ui
+                .add_enabled(!self.forward.is_empty(), egui::Button::new("→"))
+                .on_hover_text("Forward (Alt+→)");
+            if fwd.clicked() {
+                actions.push(Action::Forward);
+            }
+
+            // Theme: follow Windows -> light -> dark -> follow Windows.
+            use egui::ThemePreference::{Dark, Light, System};
+            let (icon, next, tip) = match ui.ctx().options(|o| o.theme_preference) {
+                System => ("◐", Light, "Theme: same as Windows (click for light)"),
+                Light => ("☀", Dark, "Theme: light (click for dark)"),
+                Dark => ("☾", System, "Theme: dark (click to follow Windows)"),
+            };
+            if ui.button(icon).on_hover_text(tip).clicked() {
+                ui.ctx().set_theme(next);
+            }
+
+            ui.add_space(6.0);
+            // A message (such as a link that couldn't be opened) briefly takes the path's place.
+            if let Some((message, _)) = &self.status {
+                ui.add(egui::Label::new(message.as_str()).truncate());
+            } else if let Some(path) = self.current_path() {
+                let shown = self
+                    .folder
+                    .as_ref()
+                    .and_then(|f| path.strip_prefix(&f.root).ok())
+                    .unwrap_or(path);
+                ui.add(egui::Label::new(egui::RichText::new(shown.display().to_string()).weak()).truncate())
+                    .on_hover_text(path.display().to_string());
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.exit_after_first_frame {
+            return;
+        }
+        let saved = Saved {
+            last_file: self.current_path().map(Path::to_path_buf),
+            last_folder: self.folder.as_ref().map(|f| f.root.clone()),
+            show_sidebar: self.show_sidebar,
+        };
+        eframe::set_value(storage, eframe::APP_KEY, &saved);
+    }
+
+    /// Benchmark runs leave the user's saved theme, zoom and so on alone.
+    fn persist_egui_memory(&self) -> bool {
+        !self.exit_after_first_frame
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut actions = Vec::new();
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(path) = dropped {
+            self.open_from_outside(&ctx, &path);
+        }
+
+        ctx.input_mut(|i| {
+            use egui::{Key, Modifiers, PointerButton};
+            if i.consume_key(Modifiers::ALT, Key::ArrowLeft) || i.pointer.button_pressed(PointerButton::Extra1) {
+                actions.push(Action::Back);
+            }
+            if i.consume_key(Modifiers::ALT, Key::ArrowRight) || i.pointer.button_pressed(PointerButton::Extra2) {
+                actions.push(Action::Forward);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::B) {
+                actions.push(Action::ToggleSidebar);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::P) {
+                actions.push(Action::FocusFilter);
+            }
+            if i.consume_key(Modifiers::NONE, Key::F5) {
+                actions.push(Action::Reload);
+            }
+            // Shift first: Ctrl+O on its own would also match Ctrl+Shift+O.
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
+                actions.push(Action::ChooseFolder);
+            } else if i.consume_key(Modifiers::COMMAND, Key::O) {
+                actions.push(Action::ChooseFile);
+            }
+        });
+
+        // Zoom: Ctrl+mouse wheel here; egui itself handles Ctrl+Plus, Ctrl+Minus and Ctrl+0.
+        let wheel_zoom = ctx.input(|i| i.zoom_delta());
+        if wheel_zoom != 1.0 {
+            ctx.set_zoom_factor((ctx.zoom_factor() * wheel_zoom).clamp(0.5, 3.0));
+        }
+        let zoom = ctx.zoom_factor();
+        if (zoom - self.last_zoom).abs() > 0.001 {
+            self.last_zoom = zoom;
+            self.set_status(&ctx, format!("Zoom {:.0}%   (Ctrl+0 resets it)", zoom * 100.0));
+        }
+
+        self.sync_watches(&ctx);
+        if let Some(changes) = self.watcher.take() {
+            self.apply_changes(&ctx, changes);
+        }
+
+        if let Some((_, shown_at)) = &self.status {
+            let left = STATUS_SECONDS - (ctx.input(|i| i.time) - shown_at);
+            if left <= 0.0 {
+                self.status = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        }
+
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
+
+        if self.show_sidebar {
+            let current = self.current_path().map(Path::to_path_buf);
+            if let Some(folder) = &mut self.folder {
+                egui::Panel::left("sidebar")
+                    .resizable(true)
+                    .default_size(250.0)
+                    .min_size(150.0)
+                    .show(ui, |ui| {
+                        if let Some(path) = folder.ui(ui, current.as_deref(), filter_id()) {
+                            actions.push(Action::Open(path));
+                        }
+                    });
+            }
+        }
+
+        let scroll_delta = if ctx.egui_wants_keyboard_input() { 0.0 } else { keyboard_scroll(&ctx) };
+        let Self { view, cache, pending_scroll, scroll_y, folder, math_fn, .. } = self;
+        egui::CentralPanel::default().show(ui, |ui| match view {
+            View::Welcome => match folder {
+                Some(folder) => centered_message(ui, "Pick a file on the left", &folder.root.display().to_string()),
+                None => centered_message(
+                    ui,
+                    "Drop a Markdown file or folder here",
+                    "or run: rustmd README.md   or   rustmd .",
+                ),
+            },
+            View::Error { message, .. } => centered_message(ui, "Couldn't show that", message),
+            View::Doc(doc) => {
+                let mut area = egui::ScrollArea::vertical().id_salt(doc.id).auto_shrink(false);
+                if let Some(y) = pending_scroll.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                let output = area.show(ui, |ui| {
+                    if scroll_delta != 0.0 {
+                        ui.scroll_with_delta(egui::vec2(0.0, scroll_delta));
+                    }
+                    let available = ui.available_width();
+                    let width = available.min(MAX_READING_WIDTH);
+                    let side = ((available - width) / 2.0).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(side);
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            let mut viewer = CommonMarkViewer::new()
+                                .default_implicit_uri_scheme(doc.image_base.as_str())
+                                .max_image_width(Some(width as usize))
+                                .enable_scroll_to_heading(true)
+                                .render_math_fn(Some(math_fn.as_ref()));
+                            for (info, show) in &doc.code_fns {
+                                viewer = viewer.render_codeblock_fn(info.as_str(), Some(show.as_ref()));
+                            }
+                            viewer.show_with_id(doc.id, ui, cache, &doc.text);
+                            ui.add_space(24.0);
+                        });
+                    });
+                });
+                *scroll_y = output.state.clamped_offset().y;
+            }
+        });
+
+        // Links clicked this frame. Take them back from egui, so Markdown files open here
+        // instead of in whatever app Windows has for .md files.
+        let clicked: Vec<String> = ctx.output_mut(|o| {
+            let mut urls = Vec::new();
+            o.commands.retain(|c| match c {
+                egui::OutputCommand::OpenUrl(open) => {
+                    urls.push(open.url.clone());
+                    false
+                }
+                _ => true,
+            });
+            urls
+        });
+        for url in clicked {
+            self.follow_link(&ctx, &url);
+        }
+        for action in actions {
+            self.apply(&ctx, frame, action);
+        }
+
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let painter =
+                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_overlay")));
+            let rect = ctx.content_rect();
+            painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drop to open",
+                egui::FontId::proportional(26.0),
+                egui::Color32::WHITE,
+            );
+        }
+
+        if self.exit_after_first_frame {
+            self.frames += 1;
+            if self.frames >= 2 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn filter_id() -> egui::Id {
+    egui::Id::unique("sidebar_filter")
+}
+
+/// The title bar and taskbar icon (the exe's own icon is embedded by build.rs).
+fn window_icon() -> Option<egui::IconData> {
+    let image = image::load_from_memory(include_bytes!("../assets/icon-64.png")).ok()?.to_rgba8();
+    let (width, height) = image.dimensions();
+    Some(egui::IconData { rgba: image.into_raw(), width, height })
+}
+
+/// Where the window goes the very first time: 900 x 640 points (or smaller, on a small
+/// screen), centred in the work area, so it doesn't end up partly behind the taskbar.
+#[cfg(windows)]
+fn first_window_rect() -> Option<(egui::Pos2, egui::Vec2)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+
+    /// Roughly the height of the title bar and borders, in points.
+    const FRAME: f32 = 40.0;
+    let mut work = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: SPI_GETWORKAREA writes one RECT to the pointer it's given.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: no arguments; returns the system DPI.
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let (left, top) = (work.left as f32 / scale, work.top as f32 / scale);
+    let (width, height) = ((work.right - work.left) as f32 / scale, (work.bottom - work.top) as f32 / scale);
+    let size = egui::vec2(900f32.min(width - 32.0), 640f32.min(height - FRAME - 32.0)).max(egui::vec2(360.0, 240.0));
+    let position = egui::pos2(left + (width - size.x) / 2.0, top + (height - size.y - FRAME) / 2.0);
+    Some((position, size))
+}
+
+/// Arrow keys, Page Up/Down, Space and Home/End scroll the document.
+fn keyboard_scroll(ctx: &egui::Context) -> f32 {
+    use egui::Key;
+    let page = (ctx.content_rect().height() - 80.0).max(40.0);
+    ctx.input(|i| {
+        if i.key_pressed(Key::Home) {
+            f32::MAX / 2.0
+        } else if i.key_pressed(Key::End) {
+            -f32::MAX / 2.0
+        } else if i.key_pressed(Key::PageUp) || (i.modifiers.shift && i.key_pressed(Key::Space)) {
+            page
+        } else if i.key_pressed(Key::PageDown) || i.key_pressed(Key::Space) {
+            -page
+        } else if i.key_pressed(Key::ArrowUp) {
+            48.0
+        } else if i.key_pressed(Key::ArrowDown) {
+            -48.0
+        } else {
+            0.0
+        }
+    })
+}
+
+fn centered_message(ui: &mut egui::Ui, title: &str, detail: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.35);
+        ui.heading(title);
+        ui.add_space(8.0);
+        ui.weak(detail);
+    });
+}
+
+/// RustMD's own renderers for a document's code blocks: coloured code for each language it
+/// uses, and maths for ```` ```math ```` fences.
+fn code_hooks(
+    highlighter: &Arc<highlight::Highlighter>,
+    math: &Arc<math::MathRenderer>,
+    text: &str,
+) -> Vec<(String, highlight::CodeBlockFn)> {
+    let mut hooks = highlighter.code_block_fns(&highlight::code_fence_infos(text));
+    hooks.push(("math".to_owned(), math.math_block_fn()));
+    hooks
+}
+
+/// Reads a Markdown file as text (invalid UTF-8 is replaced, a BOM dropped) and gives its
+/// headings anchors.
+fn read_markdown(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    Ok(links::add_heading_anchors(text))
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Looks for a README.md (any letter case) directly inside `dir`.
+fn find_readme(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("readme.md"))
+        })
+}
+
+/// Shows a file (selected) or folder in File Explorer. Other files linked from a document are
+/// shown rather than opened, so a document can't start a program with a single click.
+fn show_in_explorer(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("explorer.exe");
+        // Windows paths can't contain quotes, so quoting the path here is safe.
+        let arg = if path.is_dir() {
+            format!("\"{}\"", path.display())
+        } else {
+            format!("/select,\"{}\"", path.display())
+        };
+        let _ = std::process::Command::new(explorer).raw_arg(arg).spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
+/// Uses Windows' own UI and code fonts when they exist. egui's built-in fonts stay
+/// as fallbacks for any glyphs these don't have (and on other platforms).
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let font_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    // `first: true` puts the font ahead of egui's own; `false` makes it a last-resort fallback.
+    let mut add = |name: &str, files: &[&str], family: egui::FontFamily, first: bool| {
+        for file in files {
+            if let Ok(bytes) = std::fs::read(font_dir.join(file)) {
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+                let list = fonts.families.entry(family).or_default();
+                if first {
+                    list.insert(0, name.to_owned());
+                } else {
+                    list.push(name.to_owned());
+                }
+                return;
+            }
+        }
+    };
+    add("ui", &["segoeui.ttf"], egui::FontFamily::Proportional, true);
+    add("code", &["CascadiaMono.ttf", "consola.ttf"], egui::FontFamily::Monospace, true);
+    // Arrows, dingbats, maths and other symbols that neither Segoe UI nor egui's fonts have.
+    add("symbols", &["seguisym.ttf"], egui::FontFamily::Proportional, false);
+
+    ctx.set_fonts(fonts);
+}
+
+fn setup_style(ctx: &egui::Context) {
+    use egui::FontFamily::{Monospace, Proportional};
+    use egui::{FontId, TextStyle};
+
+    ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Heading, FontId::new(28.0, Proportional)),
+            (TextStyle::Body, FontId::new(15.0, Proportional)),
+            (TextStyle::Monospace, FontId::new(13.5, Monospace)),
+            (TextStyle::Button, FontId::new(14.0, Proportional)),
+            (TextStyle::Small, FontId::new(11.0, Proportional)),
+        ]
+        .into();
+        style.url_in_tooltip = true;
+    });
+}

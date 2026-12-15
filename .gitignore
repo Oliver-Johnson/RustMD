@@ -1,0 +1,8 @@
+# Build output
+/target/
+/dist/
+
+# Files bench\bench.ps1 generates
+/bench/*.md
+/bench/*.svg
+/bench/results.txt

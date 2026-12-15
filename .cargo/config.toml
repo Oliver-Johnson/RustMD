@@ -1,0 +1,5 @@
+# On the GNU toolchain, keep linking with Rust's bundled MinGW linker and C runtime even when
+# a full MinGW-w64 (needed only for dlltool and the assembler) is on PATH. Rustup's GNU
+# standard library is built for MSVCRT, while WinLibs' UCRT build would link against UCRT.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes"]

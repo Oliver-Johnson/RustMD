@@ -1,0 +1,66 @@
+[package]
+name = "rustmd"
+version = "0.1.0"
+edition = "2024"
+description = "A small, fast Markdown viewer"
+
+[features]
+# Graphics backend. Phase 1 measured both on Windows 11 (release builds, same sample file):
+#   glow (OpenGL):  7.7 MB exe, ~210 ms to first frame, ~94 MB RAM
+#   wgpu (D3D12):  12.0 MB exe, ~330 ms to first frame, ~305 MB RAM
+# glow is the default. Build with wgpu (--no-default-features --features wgpu) for machines
+# without a working OpenGL driver, such as some VMs and remote sessions.
+default = ["glow"]
+glow = ["eframe/glow"]
+wgpu = ["eframe/wgpu"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    # Remembers the window, theme, zoom and last document in %APPDATA%\RustMD\data\app.ron.
+    "persistence",
+] }
+serde = { version = "1", features = ["derive"] }
+# Native Open dialogs (Ctrl+O, Ctrl+Shift+O).
+rfd = { version = "0.18", default-features = false }
+egui_commonmark = { version = "0.27", default-features = false, features = [
+    "pulldown_cmark",
+    "load-images",
+    "svg",
+] }
+egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Already used by egui_commonmark; RustMD uses it directly to give headings their anchors.
+pulldown-cmark = { version = "0.13", default-features = false }
+# Live reload: tells RustMD when files change (ReadDirectoryChangesW on Windows).
+notify = { version = "9", default-features = false }
+# Code colouring: syntect with the `bat` tool's language set, using the pure-Rust regex engine.
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+# Already used by egui_commonmark; RustMD draws code blocks with its code box.
+egui_commonmark_backend = { version = "0.27", default-features = false }
+# LaTeX maths: pure-Rust layout with the STIX Two Math font built in, output as SVG...
+latex-rust = { version = "3.0.3", default-features = false, features = ["std"] }
+# ...which resvg (already used by egui_extras for SVG images) turns into pixels.
+resvg = { version = "0.50", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Already used by eframe; RustMD uses it for `--register` (registry, Explorer, message box)
+# and to fit the first window inside the screen's work area.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -12,6 +12,8 @@ editor, and RustMD updates as you save.
 
 - GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, images (including SVG)
 - A sidebar with every Markdown file in a folder, and a filter box (Ctrl+P)
+- Find in page (Ctrl+F), including inside code blocks, with match case, whole words and
+  regular expressions
 - Links to other Markdown files open in RustMD, with Back and Forward like a browser;
   links to headings jump to them, using the same anchors as GitHub
 - Live reload: the page and the file list update when files change on disk
@@ -42,6 +44,7 @@ You can also drag a file or folder onto the window, or use Ctrl+O.
 | Keys | Does |
 |------|------|
 | Ctrl+O / Ctrl+Shift+O | Open a file / a folder |
+| Ctrl+F | Find in page; Enter / Shift+Enter (or F3 / Shift+F3) for the next / previous match, Esc to close |
 | Alt+← / Alt+→ | Back / Forward (the mouse's side buttons too) |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+P | Filter the file list; Enter opens the first match |

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark_backend::SearchOptions;
 
 use folder::{Folder, path_starts_with, same_path};
 use links::LinkTarget;
@@ -100,6 +101,24 @@ enum Action {
     Open(PathBuf),
     ChooseFile,
     ChooseFolder,
+    OpenFind,
+    CloseFind,
+    FindNext,
+    FindPrevious,
+}
+
+/// The find bar (Ctrl+F). egui_commonmark does the searching and highlighting.
+#[derive(Default)]
+struct Find {
+    open: bool,
+    query: String,
+    options: SearchOptions,
+    /// Give the find box the keyboard focus (with its text selected) on the next frame.
+    focus: bool,
+    /// What the current matches were found for: query, options, document, document version.
+    searched: Option<(String, SearchOptions, egui::Id, u64)>,
+    /// Bring the current match into view on the next frame.
+    scroll: bool,
 }
 
 /// What RustMD remembers between runs, besides what eframe and egui keep themselves (window
@@ -131,6 +150,9 @@ struct App {
     reload_retries: u8,
     /// The zoom as of the last frame, to notice changes and show the new level.
     last_zoom: f32,
+    find: Find,
+    /// Goes up whenever the open document's text changes, so a search is run again.
+    doc_version: u64,
     exit_after_first_frame: bool,
     frames: u32,
 }
@@ -158,6 +180,8 @@ impl App {
             watcher: watch::Watcher::new(cc.egui_ctx.clone()),
             reload_retries: 0,
             last_zoom: cc.egui_ctx.zoom_factor(),
+            find: Find::default(),
+            doc_version: 0,
             exit_after_first_frame,
             frames: 0,
         };
@@ -266,6 +290,7 @@ impl App {
         self.highlighter.clear();
         self.math.clear();
 
+        self.doc_version += 1;
         self.view = match read_markdown(&path) {
             Ok(text) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} - RustMD", display_name(&path))));
@@ -343,6 +368,7 @@ impl App {
                         doc.code_fns = code_hooks(&self.highlighter, &self.math, &text);
                         doc.text = text;
                         self.cache.clear_viewer(&doc.id);
+                        self.doc_version += 1;
                     }
                     return;
                 }
@@ -450,6 +476,21 @@ impl App {
         match action {
             Action::ChooseFile => self.choose(ctx, frame, false),
             Action::ChooseFolder => self.choose(ctx, frame, true),
+            Action::OpenFind => {
+                self.find.open = true;
+                self.find.focus = true;
+            }
+            Action::CloseFind => self.find.open = false,
+            Action::FindNext | Action::FindPrevious => {
+                if !self.find.open || self.find.query.is_empty() {
+                    self.find.open = true;
+                    self.find.focus = true;
+                } else if let View::Doc(doc) = &self.view {
+                    let step = if matches!(action, Action::FindNext) { 1 } else { -1 };
+                    self.cache.go_to_match(&doc.id, step);
+                    self.find.scroll = true;
+                }
+            }
             Action::Back => self.go_back(ctx),
             Action::Forward => self.go_forward(ctx),
             Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
@@ -465,6 +506,102 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Runs the search again when the query, its options or the document have changed, and
+    /// clears it when the find bar closes.
+    fn update_search(&mut self) {
+        let View::Doc(doc) = &self.view else { return };
+        let id = doc.id;
+        if self.find.open && !self.find.query.is_empty() {
+            let wanted = (self.find.query.clone(), self.find.options, id, self.doc_version);
+            if self.find.searched.as_ref() != Some(&wanted) {
+                *self.cache.search_query_mut(&id) = self.find.query.clone();
+                *self.cache.search_options_mut(&id) = self.find.options;
+                // Finds the matches and makes the first one at or after the view current.
+                self.cache.update_search_matches(&id, &doc.text);
+                self.find.searched = Some(wanted);
+                self.find.scroll = true;
+            }
+        } else if self.find.searched.take().is_some() {
+            self.cache.search_query_mut(&id).clear();
+            self.cache.update_search_matches(&id, &doc.text);
+        }
+    }
+
+    /// The find bar's count ("3 of 12"), or the problem with a regular expression.
+    fn find_status(&mut self) -> Result<String, String> {
+        let View::Doc(doc) = &self.view else { return Ok(String::new()) };
+        if self.find.query.is_empty() {
+            return Ok(String::new());
+        }
+        if let Some(error) = self.cache.search_regex_error(&doc.id) {
+            return Err(error);
+        }
+        let total = self.cache.search_ranges(&doc.id).len();
+        Ok(match (total, self.cache.active_match(&doc.id)) {
+            (0, _) => "No results".to_owned(),
+            (n, Some(i)) => format!("{} of {n}", i + 1),
+            (n, None) => format!("{n} found"),
+        })
+    }
+
+    fn find_bar(&mut self, ui: &mut egui::Ui, status: Result<String, String>, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.find.query)
+                    .id(find_id())
+                    .hint_text("Find in page")
+                    .desired_width(260.0),
+            );
+            if self.find.focus {
+                self.find.focus = false;
+                response.request_focus();
+                // Select what's there, so typing replaces the last search.
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), find_id()) {
+                    let all = egui::text_selection::CCursorRange::select_all_str(&self.find.query);
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), find_id());
+                }
+            }
+            // Enter goes to the next match (Shift+Enter, the previous) and keeps the box focused.
+            let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
+            if response.lost_focus() && enter {
+                actions.push(if shift { Action::FindPrevious } else { Action::FindNext });
+                response.request_focus();
+            }
+
+            let mut toggle = |ui: &mut egui::Ui, flag: SearchOptions, label: &str, tip: &str| {
+                let on = self.find.options.contains(flag);
+                if ui.add(egui::Button::selectable(on, label)).on_hover_text(tip).clicked() {
+                    self.find.options.toggle(flag);
+                }
+            };
+            toggle(ui, SearchOptions::CASE_SENSITIVE, "Aa", "Match case");
+            toggle(ui, SearchOptions::WHOLE_WORD, "ab", "Whole words only");
+            toggle(ui, SearchOptions::REGEX, ".*", "Regular expression");
+
+            let has_matches = matches!(&status, Ok(s) if !s.is_empty() && s != "No results");
+            match &status {
+                Ok(count) => {
+                    ui.label(count.as_str());
+                }
+                Err(error) => {
+                    ui.add(egui::Label::new(egui::RichText::new(error).color(ui.visuals().error_fg_color)).truncate());
+                }
+            }
+            let previous = ui.add_enabled(has_matches, egui::Button::new("↑")).on_hover_text("Previous (Shift+Enter, Shift+F3)");
+            if previous.clicked() {
+                actions.push(Action::FindPrevious);
+            }
+            let next = ui.add_enabled(has_matches, egui::Button::new("↓")).on_hover_text("Next (Enter, F3)");
+            if next.clicked() {
+                actions.push(Action::FindNext);
+            }
+            if ui.button("✕").on_hover_text("Close (Esc)").clicked() {
+                actions.push(Action::CloseFind);
+            }
+        });
     }
 
     fn toolbar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -497,6 +634,12 @@ impl App {
                 .on_hover_text("Forward (Alt+→)");
             if fwd.clicked() {
                 actions.push(Action::Forward);
+            }
+            let find = ui
+                .add_enabled(matches!(self.view, View::Doc(_)), egui::Button::selectable(self.find.open, "🔍"))
+                .on_hover_text("Find in page (Ctrl+F)");
+            if find.clicked() {
+                actions.push(if self.find.open { Action::CloseFind } else { Action::OpenFind });
             }
 
             // Theme: follow Windows -> light -> dark -> follow Windows.
@@ -577,7 +720,20 @@ impl eframe::App for App {
             } else if i.consume_key(Modifiers::COMMAND, Key::O) {
                 actions.push(Action::ChooseFile);
             }
+            if i.consume_key(Modifiers::COMMAND, Key::F) {
+                actions.push(Action::OpenFind);
+            }
+            if i.consume_key(Modifiers::SHIFT, Key::F3) {
+                actions.push(Action::FindPrevious);
+            } else if i.consume_key(Modifiers::NONE, Key::F3) {
+                actions.push(Action::FindNext);
+            }
         });
+        // Escape closes the find bar (unless it's clearing the sidebar's filter box).
+        let filter_focused = ctx.memory(|m| m.has_focus(filter_id()));
+        if self.find.open && !filter_focused && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            actions.push(Action::CloseFind);
+        }
 
         // Zoom: Ctrl+mouse wheel here; egui itself handles Ctrl+Plus, Ctrl+Minus and Ctrl+0.
         let wheel_zoom = ctx.input(|i| i.zoom_delta());
@@ -605,6 +761,19 @@ impl eframe::App for App {
         }
 
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &mut actions));
+
+        self.update_search();
+        if self.find.open && matches!(self.view, View::Doc(_)) {
+            let status = self.find_status();
+            egui::Panel::top("find").show(ui, |ui| self.find_bar(ui, status, &mut actions));
+        }
+        // Tell RustMD's code blocks about this frame's matches.
+        if let View::Doc(doc) = &self.view {
+            let active = self.cache.search_cache_mut(&doc.id).active_search_range().cloned();
+            self.highlighter.begin_frame(self.cache.search_ranges(&doc.id), active, self.find.scroll);
+        }
+        self.find.scroll = false;
+        let user_scrolled = ctx.input(egui::InputState::is_scrolling);
 
         if self.show_sidebar {
             let current = self.current_path().map(Path::to_path_buf);
@@ -658,6 +827,8 @@ impl eframe::App for App {
                                 viewer = viewer.render_codeblock_fn(info.as_str(), Some(show.as_ref()));
                             }
                             viewer.show_with_id(doc.id, ui, cache, &doc.text);
+                            // After scrolling by hand, Next continues from what's on screen.
+                            cache.sync_active_match(&doc.id, user_scrolled || scroll_delta != 0.0);
                             ui.add_space(24.0);
                         });
                     });
@@ -712,6 +883,10 @@ impl eframe::App for App {
 
 fn filter_id() -> egui::Id {
     egui::Id::unique("sidebar_filter")
+}
+
+fn find_id() -> egui::Id {
+    egui::Id::unique("find_box")
 }
 
 /// The title bar and taskbar icon (the exe's own icon is embedded by build.rs).
@@ -785,6 +960,7 @@ fn code_hooks(
     math: &Arc<math::MathRenderer>,
     text: &str,
 ) -> Vec<(String, highlight::CodeBlockFn)> {
+    highlighter.set_document(text);
     let mut hooks = highlighter.code_block_fns(&highlight::code_fence_infos(text));
     hooks.push(("math".to_owned(), math.math_block_fn()));
     hooks

@@ -42,6 +42,30 @@ pub struct Highlighter {
     /// The background thread, started by the first code block that needs colouring (so a
     /// document without code never loads the language definitions at all).
     jobs: OnceLock<mpsc::Sender<Job>>,
+    search: Mutex<CodeSearch>,
+}
+
+/// Find-in-page for RustMD's code blocks. egui_commonmark finds matches in the document's
+/// source and highlights them in what it draws itself; these blocks are drawn here, so this
+/// maps the matches onto them.
+#[derive(Default)]
+struct CodeSearch {
+    /// Every code block in the document, with where its text came from.
+    blocks: Vec<BlockSource>,
+    /// Which blocks have been drawn this frame (blocks with the same text are drawn in order).
+    drawn: Vec<bool>,
+    /// This frame's matches and the current one, as byte ranges in the document.
+    ranges: Vec<Range<usize>>,
+    active: Option<Range<usize>>,
+    /// Set for one frame after moving to a match, so the block holding it scrolls into view.
+    scroll_to_active: bool,
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct BlockSource {
+    content: String,
+    /// (range in `content`, range in the document) for each piece of the block's text.
+    chunks: Vec<(Range<usize>, Range<usize>)>,
 }
 
 #[derive(Default)]
@@ -71,7 +95,61 @@ struct Job {
 
 impl Highlighter {
     pub fn new(ctx: egui::Context) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { ctx, me: me.clone(), state: Mutex::default(), jobs: OnceLock::new() })
+        Arc::new_cyclic(|me| Self {
+            ctx,
+            me: me.clone(),
+            state: Mutex::default(),
+            jobs: OnceLock::new(),
+            search: Mutex::default(),
+        })
+    }
+
+    /// Notes where each code block's text sits in the document (the text the viewer is
+    /// given), so search matches can be shown in the blocks.
+    pub fn set_document(&self, markdown: &str) {
+        self.search.lock().unwrap().blocks = code_blocks(markdown);
+    }
+
+    /// Passes this frame's search matches (byte ranges in the document) to the code blocks.
+    pub fn begin_frame(&self, ranges: &[Range<usize>], active: Option<Range<usize>>, scroll_to_active: bool) {
+        let mut search = self.search.lock().unwrap();
+        let count = search.blocks.len();
+        search.drawn.clear();
+        search.drawn.resize(count, false);
+        search.ranges.clear();
+        search.ranges.extend_from_slice(ranges);
+        search.active = active;
+        search.scroll_to_active = scroll_to_active;
+    }
+
+    /// The matches inside the code block with this text (local byte ranges, and whether each
+    /// is the current match), and the current match's range if the view should go to it.
+    fn search_hits(&self, code: &str) -> (Vec<(Range<usize>, bool)>, Option<Range<usize>>) {
+        let mut search = self.search.lock().unwrap();
+        if search.ranges.is_empty() {
+            return (Vec::new(), None);
+        }
+        let Some(index) = (0..search.blocks.len()).find(|&i| !search.drawn[i] && search.blocks[i].content == code)
+        else {
+            return (Vec::new(), None);
+        };
+        search.drawn[index] = true;
+        // The code box drops one trailing newline, so nothing may reach past what it shows.
+        let shown = code.strip_suffix('\n').unwrap_or(code).len();
+        let hits: Vec<_> = egui_commonmark_backend::search::chunked_search_intervals(
+            &search.blocks[index].chunks,
+            &search.ranges,
+            search.active.as_ref(),
+        )
+        .into_iter()
+        .map(|(r, active)| (r.start.min(shown)..r.end.min(shown), active))
+        .filter(|(r, _)| !r.is_empty())
+        .collect();
+        let go_to = if search.scroll_to_active { hits.iter().find(|(_, a)| *a).map(|(r, _)| r.clone()) } else { None };
+        if go_to.is_some() {
+            search.scroll_to_active = false;
+        }
+        (hits, go_to)
     }
 
     fn send(&self, job: Job) {
@@ -108,15 +186,21 @@ impl Highlighter {
     }
 
     /// Draws a code block the way egui_commonmark does (frame, selectable text, copy
-    /// button), but with cached colours.
+    /// button, search matches), but with cached colours.
     fn show(&self, ui: &mut egui::Ui, lang: &str, code: &str) {
         let max_width = ui.available_width();
+        let (hits, go_to) = self.search_hits(code);
+        let (match_bg, active_bg) = (
+            egui_commonmark_backend::search::default_match_bg(ui.visuals()),
+            egui_commonmark_backend::search::default_active_match_bg(ui.visuals()),
+        );
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = self.layout_job(ui, lang, text.as_str());
+            egui_commonmark_backend::search::apply_search_highlights(&mut job, &hits, match_bg, active_bg);
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        egui_commonmark_backend::elements::code_block(ui, max_width, code, &mut layouter, None);
+        egui_commonmark_backend::elements::code_block(ui, max_width, code, &mut layouter, go_to);
     }
 
     fn layout_job(&self, ui: &egui::Ui, lang: &str, code: &str) -> egui::text::LayoutJob {
@@ -273,18 +357,46 @@ fn language(info: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// The distinct info strings of a document's fenced code blocks, exactly as egui_commonmark
-/// will see them (it looks hooks up by the whole string, such as `rust ignore`).
-pub fn code_fence_infos(markdown: &str) -> Vec<String> {
-    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
-    let options = Options::ENABLE_TABLES
+/// The Markdown options egui_commonmark parses with (with heading anchors and maths on).
+fn parser_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_DEFINITION_LIST
         | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_MATH;
-    let mut infos: Vec<String> = Parser::new_ext(markdown, options)
+        | Options::ENABLE_MATH
+}
+
+/// Each code block's text, pieced together the way egui_commonmark does it, with where each
+/// piece came from in the document.
+fn code_blocks(markdown: &str) -> Vec<BlockSource> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut blocks = Vec::new();
+    let mut current: Option<BlockSource> = None;
+    for (event, range) in Parser::new_ext(markdown, parser_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => current = Some(BlockSource::default()),
+            Event::End(TagEnd::CodeBlock) => blocks.extend(current.take()),
+            Event::Text(text) => {
+                if let Some(block) = &mut current {
+                    let start = block.content.len();
+                    block.content.push_str(&text);
+                    block.chunks.push((start..block.content.len(), range));
+                }
+            }
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// The distinct info strings of a document's fenced code blocks, exactly as egui_commonmark
+/// will see them (it looks hooks up by the whole string, such as `rust ignore`).
+pub fn code_fence_infos(markdown: &str) -> Vec<String> {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+    let mut infos: Vec<String> = Parser::new_ext(markdown, parser_options())
         .filter_map(|event| match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if language(&info).is_some() => {
                 Some(info.to_string())
@@ -526,6 +638,37 @@ mod tests {
         assert_eq!(lang("console").as_deref(), Some("bash"));
         assert_eq!(lang("text"), None);
         assert_eq!(lang(""), None);
+    }
+
+    #[test]
+    fn maps_code_block_text_to_the_document() {
+        let md = "Intro\n\n```rust\nfn a() {}\nlet b = 1;\n```\n\n> ```\n> quoted\n> ```\n";
+        let blocks = code_blocks(md);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].content, "fn a() {}\nlet b = 1;\n");
+        assert_eq!(blocks[1].content, "quoted\n");
+        for block in &blocks {
+            for (local, src) in &block.chunks {
+                assert_eq!(&block.content[local.clone()], &md[src.clone()]);
+            }
+        }
+    }
+
+    #[test]
+    fn shows_search_hits_in_code_blocks() {
+        let ctx = egui::Context::default();
+        let highlighter = Highlighter::new(ctx);
+        let md = "```rust\nlet x = 1;\n```\n\ntext\n\n```rust\nlet y = 2;\n```\n";
+        highlighter.set_document(md);
+        let lets: Vec<_> = md.match_indices("let").map(|(i, s)| i..i + s.len()).collect();
+        highlighter.begin_frame(&lets, Some(lets[1].clone()), true);
+        // The first block has a passive match; the second has the current one, and the view
+        // should go to it (once).
+        assert_eq!(highlighter.search_hits("let x = 1;\n"), (vec![(0..3, false)], None));
+        assert_eq!(highlighter.search_hits("let y = 2;\n"), (vec![(0..3, true)], Some(0..3)));
+        assert_eq!(highlighter.search_hits("let y = 2;\n"), (vec![], None), "each block is drawn once a frame");
+        highlighter.begin_frame(&[], None, false);
+        assert_eq!(highlighter.search_hits("let x = 1;\n"), (vec![], None));
     }
 
     #[test]

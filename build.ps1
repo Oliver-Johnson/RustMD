@@ -39,5 +39,10 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 New-Item -ItemType Directory -Force dist | Out-Null
 $out = if ($Backend -eq 'glow') { 'dist\rustmd.exe' } else { "dist\rustmd-$Backend.exe" }
-Copy-Item (Join-Path $targetDir 'release\rustmd.exe') $out -Force
+try {
+    Copy-Item (Join-Path $targetDir 'release\rustmd.exe') $out -Force -ErrorAction Stop
+} catch {
+    Write-Error "Built, but couldn't replace $out (is RustMD running from there? Close it and run this again): $_"
+    exit 1
+}
 'Built {0} ({1:n1} MB)' -f $out, ((Get-Item $out).Length / 1MB)

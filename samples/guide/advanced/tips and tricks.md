@@ -29,6 +29,7 @@ mollit anim id est laborum.
 | Keys | Does |
 |------|------|
 | Ctrl+O / Ctrl+Shift+O | Open a file / a folder |
+| Ctrl+F | Find in page; Enter / Shift+Enter (or F3 / Shift+F3) for the next / previous match, Esc to close |
 | Alt+← / Alt+→ | Back / Forward (the mouse's side buttons too) |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+P | Filter the file list; Enter opens the first match |

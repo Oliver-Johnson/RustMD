@@ -196,6 +196,7 @@ fn is_relevant(root: &Path, path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn ignores_files_it_never_shows() {
         let root = Path::new(r"C:\notes");
@@ -212,6 +213,25 @@ mod tests {
         assert!(is_relevant(root, Path::new(r"C:\notes\.scratch.md")));
         // Only folders below the root count, so a root inside ".config" still works.
         assert!(is_relevant(Path::new(r"C:\me\.config\notes"), Path::new(r"C:\me\.config\notes\a.md")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ignores_files_it_never_shows() {
+        let root = Path::new("/home/me/notes");
+        assert!(is_relevant(root, Path::new("/home/me/notes/a.md")));
+        assert!(is_relevant(root, Path::new("/home/me/notes/img/pic.PNG")));
+        assert!(is_relevant(root, Path::new("/home/me/notes/new folder")));
+        assert!(!is_relevant(root, Path::new("/home/me/notes/build.log")));
+        assert!(!is_relevant(root, Path::new("/home/me/notes/.git/index")));
+        assert!(!is_relevant(root, Path::new("/home/me/notes/.git/README.md")));
+        assert!(!is_relevant(root, Path::new("/home/me/notes/node_modules/pkg/README.md")));
+        assert!(!is_relevant(root, Path::new("/home/me/notes/target/doc/x.md")));
+        assert!(!is_relevant(root, Path::new("/home/me/notes/.git")), "the folder itself");
+        // A hidden file isn't in the sidebar, but it can still be the open document.
+        assert!(is_relevant(root, Path::new("/home/me/notes/.scratch.md")));
+        // Only folders below the root count, so a root inside ".config" still works.
+        assert!(is_relevant(Path::new("/home/me/.config/notes"), Path::new("/home/me/.config/notes/a.md")));
     }
 
     #[test]

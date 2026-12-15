@@ -35,28 +35,71 @@ pub fn classify_link(url: &str, doc_dir: &Path, root: &Path) -> LinkTarget {
         }
         Some(s) if s.eq_ignore_ascii_case("file") => {
             let (rest, fragment) = split_fragment(&url[5..]);
-            let rest = rest.trim_start_matches('/');
-            let path = if url[5..].starts_with("///") || is_drive_path(rest) {
-                PathBuf::from(percent_decode(rest)) // file:///C:/docs/a.md
-            } else {
-                // file://server/share/a.md
-                PathBuf::from(format!(r"\\{}", percent_decode(rest).replace('/', r"\")))
-            };
-            LinkTarget::Local { path: normalize(&path), fragment }
+            match file_uri_path(rest) {
+                Some(path) => LinkTarget::Local { path: normalize(&path), fragment },
+                None => LinkTarget::Blocked,
+            }
         }
         Some(_) => LinkTarget::Blocked,
         None => {
             let (rest, fragment) = split_fragment(url);
-            let rest = percent_decode(rest).replace('/', r"\");
-            let path = if is_drive_path(&rest) || rest.starts_with(r"\\") {
-                PathBuf::from(rest)
-            } else if let Some(from_root) = rest.strip_prefix('\\') {
-                root.join(from_root)
-            } else {
-                doc_dir.join(rest)
-            };
+            let path = resolve_local_path(rest, doc_dir, root);
             LinkTarget::Local { path: normalize(&path), fragment }
         }
+    }
+}
+
+#[cfg(windows)]
+fn file_uri_path(rest: &str) -> Option<PathBuf> {
+    let trimmed = rest.trim_start_matches('/');
+    let path = if rest.starts_with("///") || is_drive_path(trimmed) {
+        PathBuf::from(percent_decode(trimmed)) // file:///C:/docs/a.md
+    } else {
+        // file://server/share/a.md
+        PathBuf::from(format!(r"\\{}", percent_decode(trimmed).replace('/', r"\")))
+    };
+    Some(path)
+}
+
+#[cfg(not(windows))]
+fn file_uri_path(rest: &str) -> Option<PathBuf> {
+    let path = if let Some(after_slashes) = rest.strip_prefix("//") {
+        // `file:///abs` has an empty host and `file://localhost/abs` names this machine;
+        // any other host is remote and not opened.
+        let slash = after_slashes.find('/')?;
+        let host = &after_slashes[..slash];
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        &after_slashes[slash..]
+    } else if rest.starts_with('/') {
+        rest
+    } else {
+        return None;
+    };
+    Some(PathBuf::from(percent_decode(path)))
+}
+
+#[cfg(windows)]
+fn resolve_local_path(rest: &str, doc_dir: &Path, root: &Path) -> PathBuf {
+    let rest = percent_decode(rest).replace('/', r"\");
+    if is_drive_path(&rest) || rest.starts_with(r"\\") {
+        PathBuf::from(rest)
+    } else if let Some(from_root) = rest.strip_prefix('\\') {
+        root.join(from_root)
+    } else {
+        doc_dir.join(rest)
+    }
+}
+
+#[cfg(not(windows))]
+fn resolve_local_path(rest: &str, doc_dir: &Path, root: &Path) -> PathBuf {
+    let rest = percent_decode(rest);
+    if rest.starts_with('/') {
+        // Trim all leading slashes so `//etc/passwd` can't escape `root` via `Path::join`.
+        root.join(rest.trim_start_matches('/'))
+    } else {
+        doc_dir.join(rest)
     }
 }
 
@@ -70,6 +113,7 @@ fn scheme(url: &str) -> Option<&str> {
     valid.then_some(s)
 }
 
+#[cfg(windows)]
 fn is_drive_path(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
@@ -123,6 +167,7 @@ pub fn normalize(path: &Path) -> PathBuf {
 }
 
 /// Turns a folder path into a `file://` URI prefix ending in `/`, for resolving image paths.
+#[cfg(windows)]
 pub fn file_uri_for_dir(dir: &Path) -> String {
     let s = dir.to_string_lossy().replace('\\', "/");
     let s = s.trim_end_matches('/');
@@ -132,6 +177,20 @@ pub fn file_uri_for_dir(dir: &Path) -> String {
         format!("file://{s}/")
     } else {
         format!("file:///{s}/") // C:/docs -> file:///C:/docs/
+    }
+}
+
+/// Turns a folder path into a `file://` URI prefix ending in `/`, for resolving image paths.
+#[cfg(not(windows))]
+pub fn file_uri_for_dir(dir: &Path) -> String {
+    let s = dir.to_string_lossy();
+    let s = s.trim_end_matches('/');
+    if s.is_empty() {
+        "file:///".to_owned() // `/` itself
+    } else if s.starts_with('/') {
+        format!("file://{s}/")
+    } else {
+        format!("file:///{s}/")
     }
 }
 
@@ -242,6 +301,7 @@ mod tests {
         LinkTarget::Local { path: PathBuf::from(path), fragment: fragment.map(str::to_owned) }
     }
 
+    #[cfg(windows)]
     #[test]
     fn classifies_links() {
         let doc = Path::new(r"C:\notes\guide");
@@ -260,6 +320,50 @@ mod tests {
         assert_eq!(classify_link(r"D:\x\y.md", doc, root), local(r"D:\x\y.md", None));
         assert_eq!(classify_link("file:///D:/x/y%20z.md", doc, root), local(r"D:\x\y z.md", None));
         assert_eq!(classify_link("file://server/share/a.md", doc, root), local(r"\\server\share\a.md", None));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn classifies_links() {
+        let doc = Path::new("/home/me/notes/guide");
+        let root = Path::new("/home/me/notes");
+        assert_eq!(classify_link("https://example.com", doc, root), LinkTarget::External);
+        assert_eq!(classify_link("MAILTO:a@b.c", doc, root), LinkTarget::External);
+        assert_eq!(classify_link("javascript:alert(1)", doc, root), LinkTarget::Blocked);
+        assert_eq!(classify_link("ms-settings:privacy", doc, root), LinkTarget::Blocked);
+        assert_eq!(classify_link("setup.md", doc, root), local("/home/me/notes/guide/setup.md", None));
+        assert_eq!(
+            classify_link("./sub/My%20Notes.md#first-steps", doc, root),
+            local("/home/me/notes/guide/sub/My Notes.md", Some("first-steps"))
+        );
+        assert_eq!(classify_link("../README.md?plain=1", doc, root), local("/home/me/notes/README.md", None));
+        assert_eq!(classify_link("/docs/a.md", doc, root), local("/home/me/notes/docs/a.md", None));
+        assert_eq!(classify_link("//etc/passwd", doc, root), local("/home/me/notes/etc/passwd", None));
+        assert_eq!(
+            classify_link("file:///opt/docs/a%20b.md#heading", doc, root),
+            local("/opt/docs/a b.md", Some("heading"))
+        );
+        assert_eq!(classify_link("file://localhost/opt/docs/a.md", doc, root), local("/opt/docs/a.md", None));
+        assert_eq!(classify_link("file://LOCALHOST/opt/docs/a.md", doc, root), local("/opt/docs/a.md", None));
+        assert_eq!(classify_link("file://otherhost/share/a.md", doc, root), LinkTarget::Blocked);
+        assert_eq!(classify_link("file://localhost.example/a.md", doc, root), LinkTarget::Blocked);
+        assert_eq!(classify_link("file:///", doc, root), local("/", None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn makes_file_uri_for_dir() {
+        assert_eq!(file_uri_for_dir(Path::new(r"C:\notes")), "file:///C:/notes/");
+        assert_eq!(file_uri_for_dir(Path::new(r"\\server\share")), "file://server/share/");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn makes_file_uri_for_dir() {
+        assert_eq!(file_uri_for_dir(Path::new("/")), "file:///");
+        assert_eq!(file_uri_for_dir(Path::new("/home/me/notes")), "file:///home/me/notes/");
+        assert_eq!(file_uri_for_dir(Path::new("/home/me/notes/")), "file:///home/me/notes/");
+        assert_eq!(file_uri_for_dir(Path::new("/home/me/my notes")), "file:///home/me/my notes/");
     }
 
     #[test]

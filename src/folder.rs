@@ -319,14 +319,27 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 }
 
 /// Windows paths ignore letter case, so `readme.md` and `README.md` are the same file.
+#[cfg(windows)]
 pub fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
+/// Unix paths are case-sensitive, so `readme.md` and `README.md` are different files.
+#[cfg(not(windows))]
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+#[cfg(windows)]
 pub fn path_starts_with(path: &Path, base: &Path) -> bool {
     let mut path = path.components();
     base.components()
         .all(|b| path.next().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(b.as_os_str())))
+}
+
+#[cfg(not(windows))]
+pub fn path_starts_with(path: &Path, base: &Path) -> bool {
+    path.starts_with(base)
 }
 
 #[cfg(test)]
@@ -340,10 +353,21 @@ mod tests {
         assert_eq!(v, ["intro", "part 1", "part 2", "part 02b", "part 10"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn compares_paths_ignoring_case() {
         assert!(same_path(Path::new(r"C:\Docs\README.md"), Path::new(r"c:\docs\readme.md")));
         assert!(path_starts_with(Path::new(r"C:\Docs\a\b.md"), Path::new(r"c:\docs")));
         assert!(!path_starts_with(Path::new(r"C:\Docs2\b.md"), Path::new(r"C:\Docs")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn compares_paths_matching_case() {
+        assert!(same_path(Path::new("/docs/README.md"), Path::new("/docs/README.md")));
+        assert!(!same_path(Path::new("/docs/README.md"), Path::new("/docs/readme.md")));
+        assert!(path_starts_with(Path::new("/docs/a/b.md"), Path::new("/docs")));
+        assert!(!path_starts_with(Path::new("/docs/a/b.md"), Path::new("/Docs")));
+        assert!(!path_starts_with(Path::new("/docs2/b.md"), Path::new("/docs")));
     }
 }

@@ -30,6 +30,8 @@ egui_commonmark = { version = "0.27", default-features = false, features = [
     "pulldown_cmark",
     "load-images",
     "svg",
+    # Find in page (Ctrl+F). Uses fancy-regex, which code colouring already brings in.
+    "regex",
 ] }
 egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

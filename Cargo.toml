@@ -52,8 +52,12 @@ resvg = { version = "0.50", default-features = false }
 # Linux needs its windowing back ends named (they're among eframe's default features, which are
 # off above): Wayland for Hyprland, GNOME, KDE and the like, and X11 for X sessions and XWayland.
 # `system_fonts` finds an installed font, when first needed, for any character egui's own fonts
-# lack, such as the toolbar's symbols (Windows gets those from Segoe UI Symbol instead).
+# lack, such as other scripts in a document.
 eframe = { version = "0.38", default-features = false, features = ["wayland", "x11", "system_fonts"] }
+# egui's two monochrome emoji fonts (about 0.7 MB) have the toolbar's symbols, so drawing the
+# toolbar doesn't set off that system font search (about 0.1 s) at start-up. Windows gets them
+# from Segoe UI Symbol instead.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 # Open dialogs through the desktop's file chooser portal (xdg-desktop-portal), so no GTK is
 # linked in; `wayland` lets the dialog attach to RustMD's window.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }

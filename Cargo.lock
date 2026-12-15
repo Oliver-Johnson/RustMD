@@ -3184,6 +3184,7 @@ name = "rustmd"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "egui",
  "egui_commonmark",
  "egui_commonmark_backend",
  "egui_extras",

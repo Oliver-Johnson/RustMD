@@ -170,6 +170,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, exit_after_first_frame: bool) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        #[cfg(windows)]
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
 
@@ -608,7 +609,7 @@ impl App {
             if next.clicked() {
                 actions.push(Action::FindNext);
             }
-            if ui.button("✕").on_hover_text("Close (Esc)").clicked() {
+            if ui.button(CLOSE_ICON).on_hover_text("Close (Esc)").clicked() {
                 actions.push(Action::CloseFind);
             }
         });
@@ -657,7 +658,7 @@ impl App {
             let (icon, next, tip) = match ui.ctx().options(|o| o.theme_preference) {
                 System => ("◐", Light, concat!("Theme: same as ", system_name!(), " (click for light)")),
                 Light => ("☀", Dark, "Theme: light (click for dark)"),
-                Dark => ("☾", System, concat!("Theme: dark (click to follow ", system_name!(), ")")),
+                Dark => (MOON_ICON, System, concat!("Theme: dark (click to follow ", system_name!(), ")")),
             };
             if ui.button(icon).on_hover_text(tip).clicked() {
                 ui.ctx().set_theme(next);
@@ -891,6 +892,19 @@ impl eframe::App for App {
     }
 }
 
+/// Two toolbar symbols differ by platform. Windows draws them all from Segoe UI Symbol. On
+/// Linux every toolbar symbol comes from the fonts built into RustMD, because the first symbol
+/// none of them has makes egui search the system's fonts, which costs about 0.1 s at start-up;
+/// those fonts have no ☾ or ✕, so Linux uses 🌙 and × instead.
+#[cfg(windows)]
+const MOON_ICON: &str = "☾";
+#[cfg(not(windows))]
+const MOON_ICON: &str = "🌙";
+#[cfg(windows)]
+const CLOSE_ICON: &str = "✕";
+#[cfg(not(windows))]
+const CLOSE_ICON: &str = "×";
+
 /// What the theme button calls the system's own light/dark setting.
 #[cfg(windows)]
 macro_rules! system_name {
@@ -1087,7 +1101,8 @@ fn links_file_uri(path: &Path) -> String {
 }
 
 /// Uses Windows' own UI and code fonts when they exist. egui's built-in fonts stay
-/// as fallbacks for any glyphs these don't have (and on other platforms).
+/// as fallbacks for any glyphs these don't have. Other platforms keep egui's fonts as they are.
+#[cfg(windows)]
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let font_dir = std::env::var_os("WINDIR")

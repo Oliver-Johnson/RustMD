@@ -49,7 +49,9 @@ resvg = { version = "0.50", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux needs its windowing back ends named (they're among eframe's default features, which are
 # off above): Wayland for Hyprland, GNOME, KDE and the like, and X11 for X sessions and XWayland.
-eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+# `system_fonts` finds an installed font, when first needed, for any character egui's own fonts
+# lack, such as the toolbar's symbols (Windows gets those from Segoe UI Symbol instead).
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11", "system_fonts"] }
 # Open dialogs through the desktop's file chooser portal (xdg-desktop-portal), so no GTK is
 # linked in; `wayland` lets the dialog attach to RustMD's window.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }

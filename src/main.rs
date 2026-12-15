@@ -7,6 +7,9 @@ mod links;
 mod math;
 #[cfg(windows)]
 mod register;
+#[cfg(target_os = "linux")]
+#[path = "register_linux.rs"]
+mod register;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -29,7 +32,7 @@ const RELOAD_RETRIES: u8 = 8;
 fn main() -> eframe::Result {
     let first_arg = std::env::args_os().nth(1);
     // `rustmd --register` / `--unregister`: add to or remove from the "Open with" menu.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if first_arg.as_deref().is_some_and(register::run) {
         return Ok(());
     }
@@ -45,8 +48,15 @@ fn main() -> eframe::Result {
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
+    // On Wayland the desktop finds the window's name and icon through its app id, which
+    // matches the desktop entry `--register` writes.
+    #[cfg(target_os = "linux")]
+    {
+        viewport = viewport.with_app_id(register::APP_ID);
+    }
     // The first time, size and centre the window inside the work area (the screen minus the
     // taskbar). After that eframe puts it back where it was.
+    #[cfg_attr(not(windows), allow(unused_mut))] // only Windows moves the window itself
     let mut centered = true;
     #[cfg(windows)]
     if let Some((position, size)) = first_window_rect() {
@@ -421,7 +431,7 @@ impl App {
         }
     }
 
-    /// Shows Windows' Open dialog for a Markdown file or a folder, and opens what's picked.
+    /// Shows the system's Open dialog for a Markdown file or a folder, and opens what's picked.
     fn choose(&mut self, ctx: &egui::Context, frame: &eframe::Frame, folder: bool) {
         let start = self
             .current_path()
@@ -499,12 +509,12 @@ impl App {
                 actions.push(Action::Forward);
             }
 
-            // Theme: follow Windows -> light -> dark -> follow Windows.
+            // Theme: follow the system -> light -> dark -> follow the system.
             use egui::ThemePreference::{Dark, Light, System};
             let (icon, next, tip) = match ui.ctx().options(|o| o.theme_preference) {
-                System => ("◐", Light, "Theme: same as Windows (click for light)"),
+                System => ("◐", Light, concat!("Theme: same as ", system_name!(), " (click for light)")),
                 Light => ("☀", Dark, "Theme: light (click for dark)"),
-                Dark => ("☾", System, "Theme: dark (click to follow Windows)"),
+                Dark => ("☾", System, concat!("Theme: dark (click to follow ", system_name!(), ")")),
             };
             if ui.button(icon).on_hover_text(tip).clicked() {
                 ui.ctx().set_theme(next);
@@ -667,7 +677,7 @@ impl eframe::App for App {
         });
 
         // Links clicked this frame. Take them back from egui, so Markdown files open here
-        // instead of in whatever app Windows has for .md files.
+        // instead of in whatever app the system has for .md files.
         let clicked: Vec<String> = ctx.output_mut(|o| {
             let mut urls = Vec::new();
             o.commands.retain(|c| match c {
@@ -709,6 +719,21 @@ impl eframe::App for App {
         }
     }
 }
+
+/// What the theme button calls the system's own light/dark setting.
+#[cfg(windows)]
+macro_rules! system_name {
+    () => {
+        "Windows"
+    };
+}
+#[cfg(not(windows))]
+macro_rules! system_name {
+    () => {
+        "the system"
+    };
+}
+use system_name;
 
 fn filter_id() -> egui::Id {
     egui::Id::unique("sidebar_filter")
@@ -819,8 +844,9 @@ fn find_readme(dir: &Path) -> Option<PathBuf> {
         })
 }
 
-/// Shows a file (selected) or folder in File Explorer. Other files linked from a document are
-/// shown rather than opened, so a document can't start a program with a single click.
+/// Shows a file (selected) or folder in File Explorer, or the file manager on Linux. Other files
+/// linked from a document are shown rather than opened, so a document can't start a program
+/// with a single click.
 fn show_in_explorer(path: &Path) {
     #[cfg(windows)]
     {
@@ -837,8 +863,50 @@ fn show_in_explorer(path: &Path) {
         };
         let _ = std::process::Command::new(explorer).raw_arg(arg).spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Ask the file manager to show the item selected (the FileManager1 D-Bus interface,
+        // which Nautilus, Dolphin, Nemo, Thunar and others provide). If nothing answers, open
+        // the folder with xdg-open instead. Only ever a folder: opening the file itself could
+        // run it.
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let uri = links_file_uri(&path);
+            let (method, folder) = if path.is_dir() {
+                ("org.freedesktop.FileManager1.ShowFolders", path.clone())
+            } else {
+                ("org.freedesktop.FileManager1.ShowItems", path.parent().map_or_else(|| path.clone(), Path::to_path_buf))
+            };
+            let shown = std::process::Command::new("gdbus")
+                .args(["call", "--session", "--dest", "org.freedesktop.FileManager1"])
+                .args(["--object-path", "/org/freedesktop/FileManager1", "--method", method])
+                .arg(format!("['{uri}']"))
+                .arg("")
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !shown {
+                let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+            }
+        });
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = path;
+}
+
+/// A `file://` URI for `path`, with everything but unreserved characters and `/`
+/// percent-encoded (which also keeps quotes out of the D-Bus argument above).
+#[cfg(target_os = "linux")]
+fn links_file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 /// Uses Windows' own UI and code fonts when they exist. egui's built-in fonts stay

@@ -5,7 +5,7 @@ A small, fast Markdown viewer for Windows and Linux, written in Rust.
 ![RustMD showing a folder of Markdown files](docs/screenshot.png)
 
 RustMD opens in about a fifth of a second and is a single file with nothing else to install:
-a 13 MB exe on Windows, where it uses around 60 MB of memory, or a 19.5 MB program on Linux,
+a 13.6 MB exe on Windows, where it uses around 50 MB of memory, or a 19.5 MB program on Linux,
 where it uses around 105 MB (most of that is the graphics driver, shared with other apps).
 It only shows Markdown; editing is up to your editor, and RustMD updates as you save.
 

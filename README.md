@@ -48,9 +48,21 @@ release page, if you'd like to check it.
 
 That copies RustMD to `%LOCALAPPDATA%\Programs\RustMD` and adds it to the Start menu and to
 "Open with" for `.md` files, with no admin rights needed. A message box confirms it. To update,
-close RustMD and do the same with the newer download. To remove it, run
-`.\install.ps1 -Uninstall` in PowerShell from that folder. You can also skip `install.ps1` and
-run `rustmd.exe` from wherever you like.
+close RustMD and do the same with the newer download. You can also skip `install.ps1` and run
+`rustmd.exe` from wherever you like.
+
+To remove RustMD, close it and open the extracted folder in File Explorer (extract the
+download again if you've deleted it). Click the address bar, type `powershell` and press
+Enter, then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+```
+
+Windows doesn't let PowerShell run scripts by default, so `.\install.ps1 -Uninstall` on its own
+fails. `-ExecutionPolicy Bypass` allows it for this one command, the same way **Run with
+PowerShell** does. Your settings in `%APPDATA%\RustMD` are kept; delete that folder to remove
+them too.
 
 ### On Linux
 

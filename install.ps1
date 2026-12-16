@@ -21,6 +21,12 @@ $installDir = Join-Path $env:LOCALAPPDATA 'Programs\RustMD'
 $installed = Join-Path $installDir 'rustmd.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'RustMD.lnk'
 
+# Windows won't replace or delete a program while it's running. Checked before anything else,
+# so an uninstall isn't left half done and a long build doesn't end with "close RustMD".
+if (Get-Process -Name rustmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed }) {
+    throw "RustMD is running from $installDir. Close it, then run this again."
+}
+
 if ($Uninstall) {
     if (Test-Path $installed) {
         # Removes the "Open with" entry; waits so the exe isn't in use when it's deleted.
@@ -28,13 +34,12 @@ if ($Uninstall) {
     }
     Remove-Item $shortcut -ErrorAction SilentlyContinue
     Remove-Item $installDir -Recurse -ErrorAction SilentlyContinue
+    # Something else, such as antivirus, can still have a file there open.
+    if (Test-Path $installDir) {
+        throw "Couldn't delete everything in $installDir. Close anything using it, then run this again."
+    }
     "RustMD is uninstalled. (Settings stay in $env:APPDATA\RustMD; delete that folder to remove them too.)"
     return
-}
-
-# Checked before building, so a long build doesn't end with "close RustMD and start again".
-if (Get-Process -Name rustmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed }) {
-    throw "RustMD is running from $installDir. Close it, then run this again."
 }
 
 # build.ps1 names its output after the backend: rustmd.exe or rustmd-wgpu.exe.

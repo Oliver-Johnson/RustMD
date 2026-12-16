@@ -10,13 +10,20 @@ cd "$(dirname "$0")/.."
 out="${1:-dist/THIRD-PARTY-NOTICES.md}"
 mkdir -p "$(dirname "$out")"
 
-# latex-rust's folder has the STIX Two Math font's licence and a NOTICE file that has to go
-# with copies of its colour table. Neither is in the crate's own licence list.
-latex_rust=$(cargo metadata --format-version 1 --locked | "${PYTHON:-python3}" -c '
+# The folder a dependency's source is in.
+crate_dir() {
+    cargo metadata --format-version 1 --locked | "${PYTHON:-python3}" -c '
 import json, os, sys
 packages = json.load(sys.stdin)["packages"]
-print(next(os.path.dirname(p["manifest_path"]) for p in packages if p["name"] == "latex-rust"))
-')
+print(next(os.path.dirname(p["manifest_path"]) for p in packages if p["name"] == sys.argv[1]))
+' "$1"
+}
+
+# Licence files that the crates' own licence lists leave out: latex-rust's STIX Two Math font
+# licence and the NOTICE that has to go with copies of its colour table, and the licences of
+# the fonts egui builds in (cargo-about takes only one MIT text from that crate).
+latex_rust=$(crate_dir latex-rust)
+egui_fonts=$(crate_dir epaint_default_fonts)
 
 # A file's text in a code block. Four backticks, so a ``` fence in the text can't end it early.
 fenced() {
@@ -33,7 +40,8 @@ fenced() {
 RustMD is licensed under the MIT licence or the Apache License 2.0, at your option (see
 LICENSE-MIT and LICENSE-APACHE). It includes work by others, under the licences below:
 
-- [Rust crates](#rust-crates), including the fonts that come with egui
+- [Rust crates](#rust-crates)
+- [Fonts that come with egui](#fonts-that-come-with-egui)
 - [STIX Two Math and the dvips colour names](#stix-two-math-and-the-dvips-colour-names),
   through latex-rust
 - [Syntax definitions and colour themes](#syntax-definitions-and-colour-themes), through
@@ -43,6 +51,18 @@ The icon uses the Markdown mark, which is in the public domain.
 
 EOF
     cargo about generate --locked -c packaging/about.toml packaging/about.hbs
+
+    cat <<'EOF'
+## Fonts that come with egui
+
+egui builds its default fonts into RustMD, and on Linux its monochrome emoji fonts too. These
+are the licence files that come with them in the epaint_default_fonts crate.
+
+EOF
+    for licence in "$egui_fonts"/fonts/*.txt; do
+        printf '### %s\n\n' "$(basename "$licence")"
+        fenced "$licence"
+    done
 
     cat <<'EOF'
 ## STIX Two Math and the dvips colour names
@@ -64,5 +84,13 @@ collected by the [bat](https://github.com/sharkdp/bat) project.
 EOF
     cargo run --quiet --locked --example syntax_licences
 } > "$out"
+
+# Where a crate has no licence file that cargo-about recognises, it falls back to the licence's
+# template, with placeholders where the copyright line should be. Stop rather than ship one.
+if grep -n -i -E '<(year|copyright holders?|owner)>' "$out" >&2; then
+    echo "$out has a template copyright line (above). Find the crate it's listed for and add a" \
+        "clarification for it in packaging/about.toml." >&2
+    exit 1
+fi
 
 echo "Wrote $out ($(wc -c < "$out") bytes)"

@@ -2,10 +2,13 @@
 # for THIRD-PARTY-NOTICES.md. packaging/notices.sh runs it.
 
 # Licences RustMD can use. Where a crate offers a choice ("MIT OR Apache-2.0"), the first one
-# in this list that it offers is the one listed.
+# in this list that it offers is the one listed. Apache-2.0 comes first because its text is
+# complete as it stands. MIT's text has to carry the crate's own copyright line, and some
+# crates (egui, AccessKit and profiling among them) are published without a licence file to
+# take it from, so cargo-about would list a template with "<copyright holders>" in it.
 accepted = [
-    "MIT",
     "Apache-2.0",
+    "MIT",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "BSL-1.0",
@@ -24,3 +27,32 @@ targets = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu"]
 # Build scripts and tests don't end up in the program.
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+# RustMD itself (publish = false in Cargo.toml) isn't a third-party crate.
+private = { ignore = true }
+
+# Crates whose licence files cargo-about doesn't recognise by itself, so it would fall back to
+# a template. A checksum stops a clarification being used once a new version of the crate
+# changes that file; packaging/notices.sh then stops at the template, and the clarification
+# needs updating.
+
+# Apache-2.0 for dpi itself, and MIT for the code it takes from libm.
+[dpi.clarify]
+license = "Apache-2.0 AND MIT"
+
+[[dpi.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+checksum = "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a"
+
+[[dpi.clarify.files]]
+path = "LICENSE-LIBM-MIT"
+license = "MIT"
+checksum = "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997"
+
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"

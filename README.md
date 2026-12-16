@@ -12,6 +12,9 @@ It only shows Markdown; editing is up to your editor, and RustMD updates as you 
 ## Features
 
 - GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, images (including SVG)
+- Tables wrap their text to fit the window, without squeezing any column below a few words
+  (a table that still doesn't fit scrolls sideways); Alt+Z or the ↵ button keeps each cell
+  on one line instead
 - A sidebar with every Markdown file in a folder, and a filter box (Ctrl+P)
 - Find in page (Ctrl+F), including inside code blocks, with match case, whole words and
   regular expressions
@@ -23,7 +26,7 @@ It only shows Markdown; editing is up to your editor, and RustMD updates as you 
 - LaTeX maths: `$inline$`, `$$display$$` and ```` ```math ```` blocks
   (via [latex-rust](https://crates.io/crates/latex-rust))
 - Light and dark themes (or follow the system's setting), zoom, and it remembers the window,
-  theme, zoom and the last file you had open
+  theme, zoom, table wrapping and the last file you had open
 - "Open with" for `.md` files, for the current user only (no admin or root rights)
 
 Links to web pages open in your browser. Links to other local files are shown in File
@@ -48,6 +51,7 @@ You can also drag a file or folder onto the window, or use Ctrl+O.
 | Ctrl+O / Ctrl+Shift+O | Open a file / a folder |
 | Ctrl+F | Find in page; Enter / Shift+Enter (or F3 / Shift+F3) for the next / previous match, Esc to close |
 | Alt+← / Alt+→ | Back / Forward (the mouse's side buttons too) |
+| Alt+Z | Wrap tables to fit the window, or keep each cell on one line |
 | Ctrl+B | Show or hide the file list |
 | Ctrl+P | Filter the file list; Enter opens the first match |
 | F5 | Reload the page and the file list |
@@ -126,7 +130,9 @@ reload isn't available for …" in the toolbar; F5 still reloads the page and th
 ## How it's made
 
 - [eframe/egui](https://github.com/emilk/egui) for the window, and
-  [egui_commonmark](https://github.com/lampsitter/egui_commonmark) (pulldown-cmark) for the Markdown
+  [egui_commonmark](https://github.com/lampsitter/egui_commonmark) (pulldown-cmark) for the Markdown.
+  `vendor/egui_commonmark` is a copy of it with tables that wrap; `PATCHED.md` there lists the
+  changes
 - [notify](https://crates.io/crates/notify) for live reload (ReadDirectoryChangesW on Windows,
   inotify on Linux)
 - [rfd](https://crates.io/crates/rfd) for the Open dialogs (the desktop's file chooser portal on
@@ -145,4 +151,5 @@ reload isn't available for …" in the toolbar; F5 still reloads the page and th
 
 The program includes the STIX Two Math font (SIL Open Font License 1.1, via latex-rust) and
 syntax definitions collected by the `bat` project (various open-source licences, via two-face).
-The icon uses the Markdown mark, which is in the public domain.
+The icon uses the Markdown mark, which is in the public domain. `vendor/egui_commonmark` is
+egui_commonmark by Erlend Walstad (MIT or Apache-2.0, licence files included there).

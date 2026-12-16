@@ -12,6 +12,7 @@ mod register;
 #[cfg(target_os = "linux")]
 #[path = "register_linux.rs"]
 mod register;
+mod tables;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -117,6 +118,7 @@ enum Action {
     CloseFind,
     FindNext,
     FindPrevious,
+    ToggleTableWrap,
 }
 
 /// The find bar (Ctrl+F). egui_commonmark does the searching and highlighting.
@@ -135,12 +137,19 @@ struct Find {
 
 /// What RustMD remembers between runs, besides what eframe and egui keep themselves (window
 /// position and size, theme, zoom, sidebar width).
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Saved {
     last_file: Option<PathBuf>,
     last_folder: Option<PathBuf>,
     show_sidebar: bool,
+    wrap_tables: bool,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self { last_file: None, last_folder: None, show_sidebar: false, wrap_tables: true }
+    }
 }
 
 struct App {
@@ -165,6 +174,9 @@ struct App {
     find: Find,
     /// Goes up whenever the open document's text changes, so a search is run again.
     doc_version: u64,
+    /// Wrap the text in tables so they fit the window (Alt+Z), rather than keeping each cell
+    /// on one line and scrolling wide tables sideways.
+    wrap_tables: bool,
     exit_after_first_frame: bool,
     frames: u32,
 }
@@ -178,6 +190,7 @@ impl App {
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
 
+        let saved: Saved = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         let math = math::MathRenderer::new(cc.egui_ctx.clone());
         let mut app = Self {
             math_fn: math.math_fn(),
@@ -197,16 +210,14 @@ impl App {
             last_zoom: cc.egui_ctx.zoom_factor(),
             find: Find::default(),
             doc_version: 0,
+            wrap_tables: saved.wrap_tables,
             exit_after_first_frame,
             frames: 0,
         };
         match initial {
             Some(path) => app.open_from_outside(&cc.egui_ctx, &path),
             // Started without a file (from the Start menu, say): carry on where it left off.
-            None => {
-                let saved = cc.storage.and_then(|s| eframe::get_value::<Saved>(s, eframe::APP_KEY));
-                app.restore(&cc.egui_ctx, saved.unwrap_or_default());
-            }
+            None => app.restore(&cc.egui_ctx, saved),
         }
         app
     }
@@ -509,6 +520,11 @@ impl App {
             Action::Back => self.go_back(ctx),
             Action::Forward => self.go_forward(ctx),
             Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
+            Action::ToggleTableWrap => {
+                self.wrap_tables = !self.wrap_tables;
+                let message = if self.wrap_tables { "Tables wrap to fit the window" } else { "Tables keep each cell on one line" };
+                self.set_status(ctx, format!("{message}   (Alt+Z)"));
+            }
             Action::FocusFilter => {
                 self.show_sidebar = true;
                 ctx.memory_mut(|m| m.request_focus(filter_id()));
@@ -656,6 +672,14 @@ impl App {
             if find.clicked() {
                 actions.push(if self.find.open { Action::CloseFind } else { Action::OpenFind });
             }
+            let tip = if self.wrap_tables {
+                "Tables wrap to fit the window (Alt+Z to keep cells on one line)"
+            } else {
+                "Tables keep each cell on one line (Alt+Z to wrap them)"
+            };
+            if ui.add(egui::Button::selectable(self.wrap_tables, "↵")).on_hover_text(tip).clicked() {
+                actions.push(Action::ToggleTableWrap);
+            }
 
             // Theme: follow the system -> light -> dark -> follow the system.
             use egui::ThemePreference::{Dark, Light, System};
@@ -694,6 +718,7 @@ impl eframe::App for App {
             last_file: self.current_path().map(Path::to_path_buf),
             last_folder: self.folder.as_ref().map(|f| f.root.clone()),
             show_sidebar: self.show_sidebar,
+            wrap_tables: self.wrap_tables,
         };
         eframe::set_value(storage, eframe::APP_KEY, &saved);
     }
@@ -737,6 +762,10 @@ impl eframe::App for App {
             }
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 actions.push(Action::OpenFind);
+            }
+            // As in VS Code, Alt+Z turns wrapping on and off.
+            if i.consume_key(Modifiers::ALT, Key::Z) {
+                actions.push(Action::ToggleTableWrap);
             }
             if i.consume_key(Modifiers::SHIFT, Key::F3) {
                 actions.push(Action::FindPrevious);
@@ -806,7 +835,7 @@ impl eframe::App for App {
         }
 
         let scroll_delta = if ctx.egui_wants_keyboard_input() { 0.0 } else { keyboard_scroll(&ctx) };
-        let Self { view, cache, pending_scroll, scroll_y, folder, math_fn, .. } = self;
+        let Self { view, cache, pending_scroll, scroll_y, folder, math_fn, wrap_tables, .. } = self;
         egui::CentralPanel::default().show(ui, |ui| match view {
             View::Welcome => match folder {
                 Some(folder) => centered_message(ui, "Pick a file on the left", &folder.root.display().to_string()),
@@ -837,7 +866,8 @@ impl eframe::App for App {
                                 .default_implicit_uri_scheme(doc.image_base.as_str())
                                 .max_image_width(Some(width as usize))
                                 .enable_scroll_to_heading(true)
-                                .render_math_fn(Some(math_fn.as_ref()));
+                                .render_math_fn(Some(math_fn.as_ref()))
+                                .wrap_tables(wrap_tables.then(|| tables::min_column_width(ui)));
                             for (info, show) in &doc.code_fns {
                                 viewer = viewer.render_codeblock_fn(info.as_str(), Some(show.as_ref()));
                             }

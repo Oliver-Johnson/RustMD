@@ -1,0 +1,17 @@
+## Rust crates
+
+RustMD is built from these crates. Each licence below is followed by the crates it covers.
+Where a crate offers a choice of licences, RustMD uses it under the one shown.
+
+{{#each licenses}}
+### {{{name}}}
+
+{{#each used_by}}
+- [{{{crate.name}}} {{{crate.version}}}](https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}})
+{{/each}}
+
+````text
+{{{text}}}
+````
+
+{{/each}}

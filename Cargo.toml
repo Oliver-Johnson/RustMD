@@ -3,6 +3,10 @@ name = "rustmd"
 version = "0.1.0"
 edition = "2024"
 description = "A small, fast Markdown viewer"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Oliver-Johnson/RustMD"
+# Not on crates.io (an unrelated crate there has the same name).
+publish = false
 
 [features]
 # Graphics backend. Phase 1 measured both on Windows 11 (release builds, same sample file):

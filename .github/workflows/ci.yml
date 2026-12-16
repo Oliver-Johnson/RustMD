@@ -1,10 +1,15 @@
-# Builds and tests RustMD on Windows and Linux on every push and pull request.
+# Builds and tests RustMD on Windows and Linux on every push and pull request, and packages the
+# two downloads, which are kept with each run as artifacts. Pushing a tag such as v0.1.0 also
+# publishes them as a GitHub release (see the release job at the end).
 name: CI
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -84,20 +89,44 @@ jobs:
             "{0,-18} private {1,6} MB at 2 s, {2,6} MB at 10 s" -f $doc, $early, $late
           }
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Write the third-party notices
+        shell: bash
+        env:
+          PYTHON: python
+        run: bash packaging/notices.sh
+      # The download: rustmd.exe with install.ps1, the README and the licences, in one folder.
+      - name: Package the download
+        run: |
+          $dir = 'rustmd-windows-x64'
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item dist\rustmd.exe, dist\THIRD-PARTY-NOTICES.md, install.ps1, README.md, LICENSE-MIT, LICENSE-APACHE $dir
+          Compress-Archive $dir "$dir.zip"
+          Get-ChildItem $dir | Format-Table Name, Length
+
       - uses: actions/upload-artifact@v4
         with:
-          name: rustmd-windows
-          path: dist/rustmd.exe
+          name: rustmd-windows-x64
+          path: rustmd-windows-x64.zip
+          if-no-files-found: error
 
   linux:
-    runs-on: ubuntu-latest
+    # A Linux program only runs where glibc is at least as new as on the machine that built it,
+    # so the download is built on the oldest Ubuntu runner: 22.04's glibc 2.35 covers Ubuntu
+    # 22.04, Debian 12, Fedora 36 and later. When GitHub retires this runner, use the next one.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      # libxkbcommon-x11-0 is for the start-up test: RustMD loads it on X11, and 22.04 runners
+      # don't come with it (desktop installs do).
       - name: Install build and test packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libfontconfig-dev xvfb mesa-utils libgl1-mesa-dri desktop-file-utils
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev xvfb mesa-utils libgl1-mesa-dri \
+            desktop-file-utils
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -114,7 +143,7 @@ jobs:
       - name: Install, register and uninstall
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
-          ./install.sh
+          ./install.sh --no-build   # build.sh has just built it
           desktop-file-validate "$HOME/.local/share/applications/rustmd.desktop"
           grep -qx "Exec=$HOME/.local/bin/rustmd %f" "$HOME/.local/share/applications/rustmd.desktop"
           test -f "$HOME/.local/share/icons/hicolor/64x64/apps/rustmd.png"
@@ -122,7 +151,65 @@ jobs:
           test ! -e "$HOME/.local/bin/rustmd"
           test ! -e "$HOME/.local/share/applications/rustmd.desktop"
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Write the third-party notices
+        run: bash packaging/notices.sh
+      # The download: rustmd with install.sh, the README and the licences, in one folder. It's
+      # packed here because upload-artifact doesn't keep the execute permission.
+      - name: Package the download
+        run: |
+          dir=rustmd-linux-x64
+          mkdir "$dir"
+          cp dist/rustmd dist/THIRD-PARTY-NOTICES.md install.sh README.md LICENSE-MIT LICENSE-APACHE "$dir/"
+          chmod 755 "$dir/rustmd" "$dir/install.sh"
+          tar -czf "$dir.tar.gz" --owner=0 --group=0 "$dir"
+          tar -tzvf "$dir.tar.gz"
+      - name: Install from the download, then uninstall
+        run: |
+          export HOME="$RUNNER_TEMP/download-home" && mkdir -p "$HOME"
+          mkdir "$RUNNER_TEMP/download" && tar -xzf rustmd-linux-x64.tar.gz -C "$RUNNER_TEMP/download"
+          "$RUNNER_TEMP/download/rustmd-linux-x64/install.sh"
+          cmp "$RUNNER_TEMP/download/rustmd-linux-x64/rustmd" "$HOME/.local/bin/rustmd"
+          "$RUNNER_TEMP/download/rustmd-linux-x64/install.sh" --uninstall
+          test ! -e "$HOME/.local/bin/rustmd"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: rustmd-linux
-          path: dist/rustmd
+          name: rustmd-linux-x64
+          path: rustmd-linux-x64.tar.gz
+          if-no-files-found: error
+
+  # For a tag such as v0.1.0: publishes the two downloads, with SHA-256 checksums, as a GitHub
+  # release. The tag has to match the version in Cargo.toml. To release:
+  #   git tag v0.1.0
+  #   git push origin v0.1.0
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "Tag $GITHUB_REF_NAME, Cargo.toml version $version"
+          test "$GITHUB_REF_NAME" = "v$version"
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Record the SHA-256 checksums
+        working-directory: downloads
+        run: |
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" downloads/*
+          --repo "$GITHUB_REPOSITORY" --title "RustMD $GITHUB_REF_NAME" --generate-notes

@@ -1117,10 +1117,14 @@ fn setup_fonts(ctx: &egui::Context) {
     // `first: true` puts the font ahead of egui's own; `false` makes it a last-resort fallback.
     let mut add = |name: &str, files: &[&str], family: egui::FontFamily, first: bool| {
         for file in files {
-            if let Ok(bytes) = std::fs::read(font_dir.join(file)) {
-                fonts
-                    .font_data
-                    .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            let path = font_dir.join(file);
+            // Shared with Windows when it can be mapped, otherwise copied.
+            let data = match map_font(&path) {
+                Some(bytes) => Some(egui::FontData::from_static(bytes)),
+                None => std::fs::read(&path).ok().map(egui::FontData::from_owned),
+            };
+            if let Some(data) = data {
+                fonts.font_data.insert(name.to_owned(), Arc::new(data));
                 let list = fonts.families.entry(family).or_default();
                 if first {
                     list.insert(0, name.to_owned());
@@ -1137,6 +1141,65 @@ fn setup_fonts(ctx: &egui::Context) {
     add("symbols", &["seguisym.ttf"], egui::FontFamily::Proportional, false);
 
     ctx.set_fonts(fonts);
+}
+
+/// Maps a font file into memory, read-only, for the rest of the run, rather than reading it
+/// into RustMD's own memory. The pages are the same ones Windows already has for the font, so
+/// they don't add to RustMD's private memory (about 3.8 MB for Segoe UI, Consolas and Segoe UI
+/// Symbol), and nothing is copied at start-up.
+///
+/// The file stays open, shared for reading only, so nothing can change it while it's mapped.
+/// (Deleting or replacing it, as an update does, is still allowed; the mapping keeps the old
+/// contents.)
+#[cfg(windows)]
+fn map_font(path: &Path) -> Option<&'static [u8]> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: plain Win32 calls with valid arguments. The view is never unmapped and the file
+    // handle is never closed (both last for the process), and no writer can open the file while
+    // that handle is open, so the returned slice stays valid and unchanged.
+    unsafe {
+        let file = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        if file == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut size = 0i64;
+        let size = match GetFileSizeEx(file, &mut size) {
+            0 => None,
+            _ => usize::try_from(size).ok().filter(|&s| s > 0),
+        };
+        let Some(size) = size else {
+            CloseHandle(file);
+            return None;
+        };
+        let mapping = CreateFileMappingW(file, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
+        if mapping.is_null() {
+            CloseHandle(file);
+            return None;
+        }
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        // The view keeps the mapping alive; the file handle stays open on purpose (see above).
+        CloseHandle(mapping);
+        if view.Value.is_null() {
+            CloseHandle(file);
+            return None;
+        }
+        Some(std::slice::from_raw_parts(view.Value.cast::<u8>(), size))
+    }
 }
 
 fn setup_style(ctx: &egui::Context) {

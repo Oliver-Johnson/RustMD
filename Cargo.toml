@@ -67,11 +67,14 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "w
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Already used by eframe; RustMD uses it for `--register` (registry, Explorer, message box)
-# and to fit the first window inside the screen's work area.
+# Already used by eframe; RustMD uses it for `--register` (registry, Explorer, message box),
+# to fit the first window inside the screen's work area, to share Windows' fonts rather than
+# copy them, and to give freed memory back.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",

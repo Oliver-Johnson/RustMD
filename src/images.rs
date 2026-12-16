@@ -9,7 +9,7 @@
 //! which draws them again at each size.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use eframe::egui;
 use egui::load::{BytesPoll, LoadError, SizeHint, SizedTexture, TextureLoadResult, TexturePoll, TextureLoader};
@@ -84,13 +84,9 @@ impl TextureLoader for RasterLoader {
         let ticket = self.next_ticket.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         entries.insert(key.clone(), Entry::Loading(ticket));
         let (entries, ctx) = (Arc::clone(&self.entries), ctx.clone());
-        std::thread::spawn(move || {
+        decode_later(Box::new(move || {
             let still_wanted = || matches!(entries.lock().unwrap().get(&key), Some(Entry::Loading(t)) if *t == ticket);
-            let decoded = {
-                // A page full of photos decodes them two at a time, not all at once.
-                let _slot = DecodeSlot::take();
-                if still_wanted() { Some(decode(&bytes)) } else { None }
-            };
+            let decoded = if still_wanted() { Some(decode(&bytes)) } else { None };
             drop(bytes);
             let entry = match decoded {
                 None => Entry::Failed(String::new()), // forgotten before its turn; never stored
@@ -111,7 +107,7 @@ impl TextureLoader for RasterLoader {
                 *slot = entry;
             }
             ctx.request_repaint();
-        });
+        }));
         Ok(TexturePoll::Pending { size: None })
     }
 
@@ -135,28 +131,34 @@ impl TextureLoader for RasterLoader {
     }
 }
 
-/// How many images may be decoded at once. Decoding needs several times an image's final size.
-const DECODE_SLOTS: usize = 2;
-static DECODING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+/// How many images are decoded at once. Decoding needs several times an image's final size, so
+/// a page full of photos is decoded two at a time rather than all at once.
+const DECODE_THREADS: usize = 2;
 
-/// One of the DECODE_SLOTS, held while decoding and given back when dropped.
-struct DecodeSlot;
+type DecodeTask = Box<dyn FnOnce() + Send>;
 
-impl DecodeSlot {
-    fn take() -> Self {
-        let (count, freed) = &DECODING;
-        let mut count = freed.wait_while(count.lock().unwrap(), |n| *n >= DECODE_SLOTS).unwrap();
-        *count += 1;
-        Self
-    }
-}
-
-impl Drop for DecodeSlot {
-    fn drop(&mut self) {
-        let (count, freed) = &DECODING;
-        *count.lock().unwrap() -= 1;
-        freed.notify_one();
-    }
+/// Queues a decode for the decoding threads, which take them in the order they were asked for
+/// (so images near the top of a page come first). The threads start with the first image, so a
+/// page without images never starts them, and then wait for work without using any CPU.
+fn decode_later(task: DecodeTask) {
+    static QUEUE: OnceLock<mpsc::Sender<DecodeTask>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<DecodeTask>();
+        let rx = Arc::new(Mutex::new(rx));
+        for i in 0..DECODE_THREADS {
+            let rx = Arc::clone(&rx);
+            let _ = std::thread::Builder::new().name(format!("image decoder {i}")).spawn(move || {
+                loop {
+                    // The lock is held only while waiting for the next task, not while running it.
+                    let next = rx.lock().unwrap().recv();
+                    let Ok(task) = next else { return };
+                    task();
+                }
+            });
+        }
+        tx
+    });
+    let _ = queue.send(task);
 }
 
 /// Decodes an image the right way up (photos often say how they were rotated in their EXIF

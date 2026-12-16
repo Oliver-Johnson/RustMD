@@ -10,6 +10,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/rustmd.ico");
+    println!("cargo:rerun-if-changed=assets/rustmd.exe.manifest");
     println!("cargo:rerun-if-env-changed=WINDRES");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -58,6 +59,14 @@ END
 "#,
         icon = icon.display().to_string().replace('\\', "/"),
     );
+    // The application manifest (resource type 24) asks Windows for its segment heap, which hands
+    // freed memory back to the system sooner than the default heap.
+    let manifest = manifest_dir.join("assets").join("rustmd.exe.manifest");
+    let rc = if manifest.exists() {
+        format!("{rc}1 24 \"{}\"\n", manifest.display().to_string().replace('\\', "/"))
+    } else {
+        rc
+    };
     let rc_path = out_dir.join("rustmd.rc");
     std::fs::write(&rc_path, rc).expect("write rustmd.rc");
 

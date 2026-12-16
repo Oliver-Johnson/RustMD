@@ -31,11 +31,11 @@ const MAX_CODE_BYTES: usize = 256 * 1024;
 /// again (in about 50 ms) when another page needs them. Finished colours are kept.
 const UNLOAD_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The code block hook type egui_commonmark takes.
 /// A code block's find-in-page matches (byte ranges, and whether each is the current one), and
 /// the current match's range when the view should scroll to it.
 type SearchHits = (Vec<(Range<usize>, bool)>, Option<Range<usize>>);
 
+/// The code block hook type egui_commonmark takes.
 pub type CodeBlockFn = Box<egui_commonmark_backend::RenderCodeBlockFn>;
 
 pub struct Highlighter {

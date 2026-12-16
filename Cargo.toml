@@ -81,6 +81,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[patch.crates-io]
+# egui_commonmark 0.27.0 with one change: tables can wrap their text to fit the window.
+# See vendor/egui_commonmark/PATCHED.md.
+egui_commonmark = { path = "vendor/egui_commonmark" }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

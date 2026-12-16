@@ -103,16 +103,20 @@ winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
 Then, from this folder:
 
 ```powershell
-.\build.ps1      # builds dist\rustmd.exe (about 4 minutes from scratch)
-.\install.ps1    # copies it to %LOCALAPPDATA%\Programs\RustMD, adds it to the Start menu and "Open with"
+.\install.ps1
 ```
 
-Run `.\install.ps1` again after rebuilding to update the installed copy, or
+That builds `dist\rustmd.exe` (about 4 minutes from scratch), copies it to
+`%LOCALAPPDATA%\Programs\RustMD` and adds it to the Start menu and "Open with". Run it again
+after changing or pulling the code to rebuild and update the installed copy, or run
 `.\install.ps1 -Uninstall` to remove it. Settings are kept in `%APPDATA%\RustMD`.
 
+To build without installing, run `.\build.ps1`. `.\install.ps1 -NoBuild` installs what's
+already in `dist\` without building again.
+
 RustMD draws with OpenGL by default. On a machine without a working OpenGL driver (some
-virtual machines and remote sessions), build with `.\build.ps1 -Backend wgpu` instead, which
-uses Direct3D 12 and is larger and slower to start.
+virtual machines and remote sessions), install with `.\install.ps1 -Backend wgpu` instead,
+which uses Direct3D 12 and is larger and slower to start.
 
 ## Building and installing on Linux
 
@@ -127,12 +131,16 @@ rustup default stable
 Then, from this folder:
 
 ```sh
-./build.sh       # builds dist/rustmd (about 5½ minutes from scratch)
-./install.sh     # copies it to ~/.local/bin/rustmd, adds it to the app launcher and "Open with"
+./install.sh
 ```
 
-Run `./install.sh` again after rebuilding to update the installed copy, or
-`./install.sh --uninstall` to remove it. Settings are kept in `~/.local/share/rustmd`.
+That builds `dist/rustmd` (about 5½ minutes from scratch), copies it to `~/.local/bin/rustmd`
+and adds it to the app launcher and "Open with". Run it again after changing or pulling the
+code to rebuild and update the installed copy, or run `./install.sh --uninstall` to remove it.
+Settings are kept in `~/.local/share/rustmd`.
+
+To build without installing, run `./build.sh`. `./install.sh --no-build` installs what's
+already in `dist/` without building again.
 
 `install.sh` runs `rustmd --register`, which writes `~/.local/share/applications/rustmd.desktop`
 and RustMD's icon; `rustmd --unregister` removes them. Neither changes which app opens `.md`
@@ -145,8 +153,8 @@ xdg-mime default rustmd.desktop text/markdown
 RustMD runs on Wayland (Hyprland, GNOME, KDE and others) and on X11. A desktop install already
 has everything it uses at run time:
 
-- OpenGL (Mesa) for drawing. Without a working OpenGL driver, build with
-  `./build.sh --backend wgpu` instead, which uses Vulkan.
+- OpenGL (Mesa) for drawing. Without a working OpenGL driver, install with
+  `./install.sh --backend wgpu` instead, which uses Vulkan.
 - `xdg-desktop-portal` with a file chooser back end (such as `xdg-desktop-portal-gtk` or
   `-kde`) for the Ctrl+O dialogs.
 - A file manager that supports the `org.freedesktop.FileManager1` D-Bus interface (Nautilus,

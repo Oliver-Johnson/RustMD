@@ -143,7 +143,7 @@ jobs:
       - name: Install, register and uninstall
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
-          ./install.sh
+          ./install.sh --no-build   # build.sh has just built it
           desktop-file-validate "$HOME/.local/share/applications/rustmd.desktop"
           grep -qx "Exec=$HOME/.local/bin/rustmd %f" "$HOME/.local/share/applications/rustmd.desktop"
           test -f "$HOME/.local/share/icons/hicolor/64x64/apps/rustmd.png"

@@ -1,0 +1,26 @@
+# Settings for cargo-about, which lists the Rust crates built into RustMD and their licences
+# for THIRD-PARTY-NOTICES.md. packaging/notices.sh runs it.
+
+# Licences RustMD can use. Where a crate offers a choice ("MIT OR Apache-2.0"), the first one
+# in this list that it offers is the one listed.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+# The downloads, so crates used on only one of them (windows-sys, wayland-client) are included.
+targets = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu"]
+
+# Build scripts and tests don't end up in the program.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

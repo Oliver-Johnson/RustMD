@@ -30,6 +30,43 @@ Links to web pages open in your browser. Links to other local files are shown in
 Explorer (or your file manager, on Linux) rather than opened, so a document can't start a
 program with one click.
 
+## Download
+
+Download RustMD from the [latest release](https://github.com/Oliver-Johnson/RustMD/releases/latest),
+or build it yourself ([Windows](#building-and-installing-on-windows),
+[Linux](#building-and-installing-on-linux)). Each download has a `.sha256` file next to it on the
+release page, if you'd like to check it.
+
+### On Windows
+
+1. Download `rustmd-windows-x64.zip`. Before extracting it, right-click it, choose
+   **Properties**, tick **Unblock** and click OK. RustMD isn't signed, so without this, Windows
+   SmartScreen warns that it's from an unknown publisher when it first starts. (If you see that
+   warning, choose **More info**, then **Run anyway**.)
+2. Extract it, then in the extracted folder right-click `install.ps1` and choose
+   **Run with PowerShell** (on Windows 11 it may be under **Show more options**).
+
+That copies RustMD to `%LOCALAPPDATA%\Programs\RustMD` and adds it to the Start menu and to
+"Open with" for `.md` files, with no admin rights needed. A message box confirms it. To update,
+close RustMD and do the same with the newer download. To remove it, run
+`.\install.ps1 -Uninstall` in PowerShell from that folder. You can also skip `install.ps1` and
+run `rustmd.exe` from wherever you like.
+
+### On Linux
+
+Download `rustmd-linux-x64.tar.gz`, then:
+
+```sh
+tar -xzf rustmd-linux-x64.tar.gz
+cd rustmd-linux-x64
+./install.sh     # copies it to ~/.local/bin/rustmd, adds it to the app launcher and "Open with"
+```
+
+`./install.sh --uninstall` removes it. The download runs on x86-64 systems with glibc 2.35 or
+newer: Ubuntu 22.04, Debian 12, Fedora 36 or later, and current Arch. On ARM, build it
+yourself. What RustMD needs at run time is listed [below](#building-and-installing-on-linux);
+a desktop install already has it.
+
 ## Using it
 
 Start it from the Start menu or your app launcher, open a `.md` file with it, or run it from
@@ -137,9 +174,25 @@ reload isn't available for …" in the toolbar; F5 still reloads the page and th
   registry) and `src/register_linux.rs` (desktop entry) for "Open with", and `#[cfg(windows)]`
   sections for paths, which ignore letter case on Windows and not on Linux
 - GitHub Actions (`.github/workflows/ci.yml`) tests, builds and starts RustMD on Windows and
-  Linux for every push
+  Linux for every push, and packages the downloads. Pushing a version tag (`git tag v0.1.0`,
+  `git push origin v0.1.0`) publishes them as a release; the tag has to match the version in
+  `Cargo.toml`
 - `bench\bench.ps1` times RustMD against Notepad on Windows (with Notepad closed first)
 - `samples\` has test pages for every feature
+
+## Licence
+
+RustMD is licensed under either of
+
+- the MIT licence ([LICENSE-MIT](LICENSE-MIT))
+- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option. Unless you say otherwise, any contribution you submit for inclusion in RustMD,
+as defined in the Apache License 2.0, is licensed the same way, with no other terms or
+conditions.
+
+The downloads also include `THIRD-PARTY-NOTICES.md`, with the licences of the Rust crates,
+fonts and syntax definitions built into RustMD. `packaging/notices.sh` writes it.
 
 ## Third-party assets
 

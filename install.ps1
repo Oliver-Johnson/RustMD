@@ -1,10 +1,11 @@
 # Installs RustMD for the current user, with no admin rights needed:
-#   - copies dist\rustmd.exe to %LOCALAPPDATA%\Programs\RustMD
+#   - copies rustmd.exe to %LOCALAPPDATA%\Programs\RustMD, from this folder in a download, or
+#     from dist\ after building
 #   - adds RustMD to the Start menu
 #   - adds it to the "Open with" menu for .md and .markdown files (a message box confirms)
 #
-#   .\build.ps1          build first
-#   .\install.ps1        install, or update the installed copy after rebuilding
+#   .\build.ps1          build first (not needed in a download)
+#   .\install.ps1        install, or update the installed copy
 #   .\install.ps1 -Uninstall
 param([switch]$Uninstall)
 
@@ -23,9 +24,10 @@ if ($Uninstall) {
     return
 }
 
-$built = Join-Path $PSScriptRoot 'dist\rustmd.exe'
-if (-not (Test-Path $built)) {
-    throw "There's no dist\rustmd.exe yet. Build it first with .\build.ps1"
+$built = 'rustmd.exe', 'dist\rustmd.exe' | ForEach-Object { Join-Path $PSScriptRoot $_ } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $built) {
+    throw "There's no rustmd.exe in this folder or in dist\. Build it first with .\build.ps1"
 }
 if (Get-Process -Name rustmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed }) {
     throw "RustMD is running from $installDir. Close it, then run this again."
